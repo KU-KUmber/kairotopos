@@ -9,10 +9,12 @@ verifying that a *subject is physically present at a given point in space*. It
 fuses heterogeneous hardware and network sensors behind a uniform
 `PresenceProvider` trait and a pluggable **Policy Engine** (Sensor Fusion).
 
-> **Status:** early MVP. The Rust kernel (`kairotopos-core`), `kairotopos-totp`,
-> `kairotopos-provider-qr-dynamic` and `kairotopos-verifier` are implemented and
-> tested. The remaining hardware providers are on the
-> [roadmap](#provider-roadmap).
+> **Status:** early MVP. The Rust kernel (`kairotopos-core`), `kairotopos-geo`,
+> `kairotopos-totp`, `kairotopos-provider-qr-dynamic`,
+> `kairotopos-provider-gnss` and `kairotopos-verifier` are implemented and
+> tested; `kairotopos-ffi` is scaffolded. Seven further providers (`ble`,
+> `wifi`, `ip-net`, `cellular`, `baro`, `imu`, `ambient`) are being written in
+> parallel, and the remainder are on the [roadmap](#provider-roadmap).
 
 ## Why Proof of Presence?
 
@@ -56,8 +58,10 @@ flowchart LR
 | Crate | Description | Status |
 | --- | --- | --- |
 | [`kairotopos-core`](./crates/core) | Domain types, `PresenceProvider` trait, `PolicyEngine`, `PresenceVerifier`, Ed25519 signing | ✅ implemented |
+| [`kairotopos-geo`](./crates/geo) | Pure geospatial math: Haversine, geofencing, RSSI distance, altitude | ✅ implemented |
 | [`kairotopos-totp`](./crates/totp) | RFC 6238 TOTP/HOTP and base32 primitives | ✅ implemented |
 | [`kairotopos-provider-qr-dynamic`](./crates/provider-qr-dynamic) | Dynamic QR + TOTP presence provider (anti-replay) | ✅ implemented |
+| [`kairotopos-provider-gnss`](./crates/provider-gnss) | GNSS provider: geofencing, mock-location and velocity-anomaly checks | ✅ implemented |
 | [`kairotopos-verifier`](./crates/verifier) | Server-side validation of `PresencePayload` and TOTP | ✅ implemented |
 | [`kairotopos-ffi`](./crates/ffi) | uniffi-rs bindings for Swift and Kotlin | 🧪 scaffolded |
 
@@ -207,37 +211,38 @@ and marks the result as `degraded`.
 
 ## Provider roadmap
 
-Implemented providers are marked ✅. The rest are built in the order below.
+Legend: ✅ implemented · 🚧 in progress · ⬜ planned. Providers are built in the
+order below.
 
 ### 1. Radiofrequency & Network
 
-- `provider-gnss` — GPS/GLONASS/Galileo, geofencing, ephemeris and `isMocked` spoofing checks.
-- `provider-ble` — iBeacon/Eddystone scanning, RSSI distance, GATT crypto challenge-response.
-- `provider-wifi` — BSSID matching, radio fingerprinting, Wi-Fi RTT (802.11mc).
-- `provider-uwb` — Ultra-Wideband ToF distance/angle (±10 cm) with relay protection.
-- `provider-nfc` — ≤4 cm near-field, NDEF and NTAG 424 DNA crypto signatures.
-- `provider-cellular` — Cell ID / LAC-TAC triangulation and Timing Advance.
-- `provider-ip-net` — ASN/BGP, RTT to regional nodes, VPN/proxy detection.
+- `provider-gnss` — GPS/GLONASS/Galileo, geofencing, ephemeris and `isMocked` spoofing checks. ✅
+- `provider-ble` — iBeacon/Eddystone scanning, RSSI distance, GATT crypto challenge-response. 🚧
+- `provider-wifi` — BSSID matching, radio fingerprinting, Wi-Fi RTT (802.11mc). 🚧
+- `provider-uwb` — Ultra-Wideband ToF distance/angle (±10 cm) with relay protection. ⬜
+- `provider-nfc` — ≤4 cm near-field, NDEF and NTAG 424 DNA crypto signatures. ⬜
+- `provider-cellular` — Cell ID / LAC-TAC triangulation and Timing Advance. 🚧
+- `provider-ip-net` — ASN/BGP, RTT to regional nodes, VPN/proxy detection. 🚧
 
 ### 2. Audio & Visual
 
-- `provider-ultrasonic` — inaudible 18–22 kHz codes via speaker/microphone.
+- `provider-ultrasonic` — inaudible 18–22 kHz codes via speaker/microphone. ⬜
 - `provider-qr-dynamic` — dynamic QR refreshed every few seconds via TOTP. ✅
-- `provider-vlc` — Visible Light Communication (Li-Fi) via camera.
-- `provider-cv` — face embedding, liveness/PAD, visual localization (VPS).
+- `provider-vlc` — Visible Light Communication (Li-Fi) via camera. ⬜
+- `provider-cv` — face embedding, liveness/PAD, visual localization (VPS). ⬜
 
 ### 3. Sensors & Environment
 
-- `provider-imu` — accelerometer/gyro/magnetometer step and motion patterns.
-- `provider-baro` — barometer floor/altitude estimation.
-- `provider-ambient` — cross-checking ambient noise, light or temperature.
+- `provider-imu` — accelerometer/gyro/magnetometer step and motion patterns. 🚧
+- `provider-baro` — barometer floor/altitude estimation. 🚧
+- `provider-ambient` — cross-checking ambient noise, light or temperature. 🚧
 
 ### 4. Social, Hardware & Crypto
 
-- `provider-p2p-witness` — mutual crypto presence proof from nearby trusted devices.
-- `provider-tee-attest` — Apple App Attest / Google Play Integrity attestation.
-- `provider-biometric` — local device ownership via fingerprint/FaceID.
-- `provider-zk-location` — zero-knowledge proof of being inside a polygon without revealing coordinates.
+- `provider-p2p-witness` — mutual crypto presence proof from nearby trusted devices. ⬜
+- `provider-tee-attest` — Apple App Attest / Google Play Integrity attestation. ⬜
+- `provider-biometric` — local device ownership via fingerprint/FaceID. ⬜
+- `provider-zk-location` — zero-knowledge proof of being inside a polygon without revealing coordinates. ⬜
 
 ## Repository layout
 
@@ -248,8 +253,10 @@ kairotopos/
 ├── rustfmt.toml
 └── crates/
     ├── core/             # platform-agnostic kernel
+    ├── geo/              # pure geospatial math
     ├── totp/             # RFC 6238 primitives
     ├── provider-qr-dynamic/
+    ├── provider-gnss/    # reference *Source pattern
     ├── verifier/         # server-side validation
     └── ffi/              # uniffi-rs bindings
 ```

@@ -23,11 +23,15 @@ starting any task.
 | `security` | threat model + anti-spoof review | read-only (reports) |
 | `reviewer` | code review | read-only (reports) |
 | `tester` | test strategy + adversarial/property/fuzz tests | `crates/*/tests` (assigned) |
+| `documenter` | API docs, README, doc comments, guides | `*.md`, `docs/`, `//!`/`///` (assigned) |
+| `linter` | run `cargo fmt` + `clippy`, fix lint/warnings | `crates/*` (whole-tree, runs after coders) |
 
 ## Workflow (pipeline)
 
 ```text
-planner ──► coder ──► optimizer ──► reviewer/security/tester ──► lead (integrate + commit)
+planner ──► coder ──► optimizer ──► linter ──► reviewer/security/tester ──► lead (integrate + commit)
+                                      ▲
+documenter (parallel, docs only)
 ```
 
 ## Handoff protocol
