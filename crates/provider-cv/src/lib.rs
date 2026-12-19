@@ -79,9 +79,10 @@
 //!
 //! ## VPS map selection
 //!
-//! [`CvSource::localize_scene`] receives a map id taken from the challenge
-//! metadata key [`MAP_ID_METADATA_KEY`] (`"map_id"`) when it is a non-empty
-//! string, and [`DEFAULT_MAP_ID`] (`"default"`) otherwise.
+//! [`CvSource::localize_scene`] receives, in order of precedence: the map id
+//! pinned with [`CvPresenceProvider::with_map_id`]; the challenge metadata key
+//! [`MAP_ID_METADATA_KEY`] (`"map_id"`) when it is a non-empty string; or
+//! [`DEFAULT_MAP_ID`] (`"default"`).
 //!
 //! ## Known limits
 //!
@@ -388,6 +389,7 @@ pub struct CvPresenceProvider {
     source: Arc<dyn CvSource>,
     config: CvProviderConfig,
     now_ms: Option<u64>,
+    map_id: Option<String>,
 }
 
 impl CvPresenceProvider {
@@ -399,6 +401,7 @@ impl CvPresenceProvider {
             source,
             config: CvProviderConfig::default(),
             now_ms: None,
+            map_id: None,
         }
     }
 
@@ -413,6 +416,18 @@ impl CvPresenceProvider {
     /// Override the current time for deterministic tests.
     pub fn with_now_ms(mut self, now_ms: u64) -> Self {
         self.now_ms = Some(now_ms);
+        self
+    }
+
+    /// Pin the VPS map id used when VPS is configured.
+    ///
+    /// Takes precedence over the challenge metadata key
+    /// [`MAP_ID_METADATA_KEY`]. A blank value clears the override, restoring
+    /// the metadata / [`DEFAULT_MAP_ID`] fallback.
+    pub fn with_map_id(mut self, map_id: impl Into<String>) -> Self {
+        let map_id = map_id.into();
+        let map_id = map_id.trim();
+        self.map_id = (!map_id.is_empty()).then(|| map_id.to_owned());
         self
     }
 
@@ -581,7 +596,7 @@ impl PresenceProvider for CvPresenceProvider {
                 return Ok(self.rejected(challenge, now_ms, raw, REASON_VPS_MISCONFIGURED, None));
             }
 
-            let map_id = map_id_for(challenge);
+            let map_id = self.map_id_for(challenge);
             let localization = self.source.localize_scene(map_id.clone())?;
 
             raw.insert("vps_map_id".to_string(), Value::String(map_id));
@@ -632,6 +647,26 @@ impl PresenceProvider for CvPresenceProvider {
     }
 }
 
+impl CvPresenceProvider {
+    /// Map id for `localize_scene`: the explicit [`with_map_id`](Self::with_map_id)
+    /// override when set, then `challenge.metadata["map_id"]` when it is a
+    /// non-empty string, then [`DEFAULT_MAP_ID`].
+    fn map_id_for(&self, challenge: &PresenceChallenge) -> String {
+        if let Some(map_id) = &self.map_id {
+            return map_id.clone();
+        }
+        challenge
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(MAP_ID_METADATA_KEY))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|map_id| !map_id.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| DEFAULT_MAP_ID.to_string())
+    }
+}
+
 /// Cosine similarity between two embeddings.
 ///
 /// Returns `None` when the vectors are empty, have different lengths, contain a
@@ -639,6 +674,12 @@ impl PresenceProvider for CvPresenceProvider {
 /// are accumulated in `f64` to avoid `f32` rounding drift; the result is clamped
 /// to `[-1.0, 1.0]`. The comparison against a threshold is inclusive: a
 /// similarity equal to `min_cosine_similarity` is a match.
+///
+/// Identical vectors return exactly `1.0` and exact negations exactly `-1.0`,
+/// even when `sqrt(norm_a) * sqrt(norm_b)` would round to a value one ulp off
+/// the norm (e.g. `[1.0, 1.0]`). Results within `1e-12` of `+/-1.0` are snapped
+/// to `+/-1.0`; without that, a `min_cosine_similarity` of `1.0` could reject
+/// an identical or scalar-multiple embedding.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
     if a.is_empty() || a.len() != b.len() {
         return None;
@@ -659,11 +700,36 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
     if norm_a == 0.0 || norm_b == 0.0 {
         return None;
     }
-    let denominator = norm_a.sqrt() * norm_b.sqrt();
+    // Exact collinearity shortcuts: compare the raw vectors before any rounding.
+    if a == b {
+        return Some(1.0);
+    }
+    if a.iter().zip(b.iter()).all(|(x, y)| *x == -*y) {
+        return Some(-1.0);
+    }
+    let product = norm_a * norm_b;
+    let denominator = if product.is_finite() {
+        product.sqrt()
+    } else {
+        // Extremely large embeddings: `norm_a * norm_b` overflows `f64`, but the
+        // two square roots individually do not; the product below stays finite.
+        norm_a.sqrt() * norm_b.sqrt()
+    };
     if denominator == 0.0 || !denominator.is_finite() {
         return None;
     }
-    Some((dot / denominator).clamp(-1.0, 1.0))
+    let cosine = (dot / denominator).clamp(-1.0, 1.0);
+    // `f32` components cannot resolve directions closer than ~1e-7, so a
+    // cosine within 1e-12 of +/-1 (e.g. an exact positive scalar multiple of
+    // the reference) is collinear for every practical purpose. Snap it so a
+    // `min_cosine_similarity` of 1.0 behaves as documented ("equal is a match").
+    if cosine > 1.0 - 1e-12 {
+        1.0
+    } else if cosine < -1.0 + 1e-12 {
+        -1.0
+    } else {
+        cosine
+    }
 }
 
 /// Squared L2 norm of an `f32` embedding, accumulated in `f64`.
@@ -698,20 +764,6 @@ fn position_distance_m(position: &[f64], allowed: (f64, f64, f64)) -> Option<f64
     // Overflowing coordinate differences yield an infinite distance: reject it
     // as unusable rather than letting it compare against the radius.
     distance.is_finite().then_some(distance)
-}
-
-/// Select the VPS map id for a challenge: `metadata["map_id"]` when it is a
-/// non-empty string, otherwise [`DEFAULT_MAP_ID`].
-fn map_id_for(challenge: &PresenceChallenge) -> String {
-    challenge
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(MAP_ID_METADATA_KEY))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|map_id| !map_id.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| DEFAULT_MAP_ID.to_string())
 }
 
 /// Build the audit `raw` map shared by every outcome of a face capture.

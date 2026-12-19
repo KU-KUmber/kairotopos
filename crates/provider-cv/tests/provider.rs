@@ -752,6 +752,31 @@ fn vps_uses_map_id_from_challenge_metadata() {
 }
 
 #[test]
+fn with_map_id_overrides_metadata_and_default() {
+    let source = Arc::new(
+        MockCvSource::with_face(good_face()).with_localization(localization([10.0, 20.0, 30.0])),
+    );
+    let provider = provider_with(source.clone(), vps_config()).with_map_id("warehouse-3");
+
+    // The explicit map id wins even when the challenge carries metadata.
+    let challenge = challenge_with_map_id(Value::String("campus/floor-2".to_string()));
+    let evidence = provider.verify(&challenge).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    assert_eq!(source.calls(), vec!["warehouse-3".to_string()]);
+    assert_eq!(raw(&evidence)["vps_map_id"], "warehouse-3");
+
+    // A blank override is ignored, restoring the metadata / default fallback.
+    let source = Arc::new(
+        MockCvSource::with_face(good_face()).with_localization(localization([10.0, 20.0, 30.0])),
+    );
+    let provider = provider_with(source.clone(), vps_config()).with_map_id("   ");
+    let challenge = challenge_with_map_id(Value::String("campus/floor-2".to_string()));
+    let evidence = provider.verify(&challenge).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    assert_eq!(source.calls(), vec!["campus/floor-2".to_string()]);
+}
+
+#[test]
 fn vps_falls_back_to_default_map_id_for_blank_or_non_string_metadata() {
     for map_id in [
         Value::String("   ".to_string()),
@@ -1141,6 +1166,55 @@ fn cosine_similarity_math() {
         let value = cosine_similarity(&pair.0, &pair.1).unwrap();
         assert!((-1.0..=1.0).contains(&value));
     }
+}
+
+#[test]
+fn cosine_similarity_is_exactly_one_and_minus_one_for_collinear_vectors() {
+    // `sqrt(norm_a) * sqrt(norm_b)` rounds to one ulp off the norm for some
+    // vectors (e.g. [1.0, 1.0]), so exact collinearity needs an explicit
+    // shortcut; otherwise a threshold of 1.0 would reject an identical probe.
+    for vector in [
+        vec![1.0_f32, 1.0],
+        vec![0.1_f32, 0.2, 0.3],
+        vec![0.8_f32, 0.6, 0.0],
+        vec![-2.5_f32, 3.5, 0.25, 7.0],
+        vec![0.0_f32, -0.0, 1.0],
+    ] {
+        assert_eq!(
+            cosine_similarity(&vector, &vector),
+            Some(1.0),
+            "identical {vector:?}"
+        );
+        let opposite: Vec<f32> = vector.iter().map(|x| -*x).collect();
+        assert_eq!(
+            cosine_similarity(&vector, &opposite),
+            Some(-1.0),
+            "opposite of {vector:?}"
+        );
+    }
+}
+
+#[test]
+fn similarity_threshold_of_one_accepts_an_identical_embedding() {
+    let reference = vec![0.1_f32, 0.2, 0.3];
+    let mut strictest = config(&reference);
+    strictest.min_cosine_similarity = 1.0;
+    assert!(strictest.validate().is_ok());
+
+    let (provider, _) = provider_for(face(reference.clone(), 0.95), strictest);
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    assert_eq!(raw(&evidence)["cosine_similarity"].as_f64().unwrap(), 1.0);
+
+    // A scalar multiple of the reference is the same direction; its cosine is
+    // ~1.0 and must also pass the strictest threshold.
+    let scaled: Vec<f32> = reference.iter().map(|x| x * 2.0).collect();
+    let mut strictest = config(&reference);
+    strictest.min_cosine_similarity = 1.0;
+    let (provider, _) = provider_for(face(scaled, 0.95), strictest);
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
 }
 
 #[test]

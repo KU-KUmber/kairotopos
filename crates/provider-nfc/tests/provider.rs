@@ -155,14 +155,14 @@ impl NfcSource for MockNfcSource {
     }
 }
 
-fn provider(source: &Arc<MockNfcSource>, config: NfcProviderConfig) -> NfcPresenceProvider {
+fn build_provider(source: &Arc<MockNfcSource>, config: NfcProviderConfig) -> NfcPresenceProvider {
     NfcPresenceProvider::new(source.clone())
         .with_config(config)
         .with_now_ms(NOW_MS)
 }
 
 fn default_provider(source: &Arc<MockNfcSource>) -> NfcPresenceProvider {
-    provider(source, trusted_config())
+    build_provider(source, trusted_config())
 }
 
 fn tagged_provider(nonce: &str) -> (Arc<MockNfcSource>, NfcPresenceProvider) {
@@ -266,7 +266,7 @@ fn ndef_nonce_binding_can_be_disabled_explicitly() {
         require_ndef_nonce: false,
         ..trusted_config()
     };
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
 
     let evidence = provider.verify(&challenge).unwrap();
 
@@ -331,7 +331,7 @@ fn empty_trusted_list_rejects_every_tag() {
     let config = NfcProviderConfig::default();
     assert!(config.trusted_uids.is_empty());
     assert!(config.validate().is_ok());
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
 
     let evidence = provider.verify(&challenge).unwrap();
 
@@ -349,7 +349,7 @@ fn rejects_empty_uid_even_if_config_lists_one() {
         trusted_uids: vec![Vec::new(), uid()],
         ..NfcProviderConfig::default()
     };
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
 
     let evidence = provider.verify(&challenge).unwrap();
 
@@ -389,7 +389,7 @@ fn accepts_read_at_max_age_boundary_and_rejects_one_ms_later() {
     let mut on_boundary = tag(&first.nonce);
     on_boundary.read_at_ms = NOW_MS - 500;
     let source = Arc::new(MockNfcSource::new(on_boundary));
-    let provider = provider(&source, config.clone());
+    let provider = build_provider(&source, config.clone());
     let evidence = provider.verify(&first).unwrap();
     assert!(evidence.confidence > 0.0);
     assert_eq!(raw_u64(&evidence, "read_age_ms"), Some(500));
@@ -399,7 +399,7 @@ fn accepts_read_at_max_age_boundary_and_rejects_one_ms_later() {
     stale.read_at_ms = NOW_MS - 501;
     source.set_tag(stale);
     // Fresh provider so the counter watermark cannot interfere.
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
     let evidence = provider.verify(&second).unwrap();
     assert_rejected(&evidence, "stale_read", true);
     assert_eq!(raw_u64(&evidence, "read_age_ms"), Some(501));
@@ -507,7 +507,7 @@ fn read_counter_watermark_is_tracked_per_uid() {
         trusted_uids: vec![uid(), OTHER_UID.to_vec()],
         ..NfcProviderConfig::default()
     };
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
     assert!(provider.verify(&first).unwrap().confidence > 0.0);
 
     // Another enrolled tag may start its own counter at the same value.
@@ -547,14 +547,14 @@ fn rejected_tap_does_not_advance_counter_watermark() {
 
 #[test]
 fn seeded_watermark_rejects_replay_across_provider_instances() {
-    let challenge = challenge();
-    let source = Arc::new(MockNfcSource::new(tag_with(&UID, &challenge.nonce, 10)));
+    let first = challenge();
+    let source = Arc::new(MockNfcSource::new(tag_with(&UID, &first.nonce, 10)));
 
     // A restarted process restores the last accepted counter from storage.
     let seeded = default_provider(&source).with_last_accepted_counter(uid(), 10);
     assert_eq!(seeded.last_accepted_counter(&uid()), Some(10));
     assert_rejected(
-        &seeded.verify(&challenge).unwrap(),
+        &seeded.verify(&first).unwrap(),
         "read_counter_replayed",
         true,
     );
@@ -822,7 +822,7 @@ fn provider_sanitizes_invalid_confidence_on_construction() {
         base_confidence: f64::NAN,
         ..trusted_config()
     };
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
     let evidence = provider.verify(&challenge).unwrap();
     assert!(evidence.confidence.is_finite());
     assert!((evidence.confidence - 0.95).abs() < 1e-12);
@@ -832,6 +832,6 @@ fn provider_sanitizes_invalid_confidence_on_construction() {
         base_confidence: 7.5,
         ..trusted_config()
     };
-    let provider = provider(&source, config);
+    let provider = build_provider(&source, config);
     assert_eq!(provider.verify(&challenge).unwrap().confidence, 1.0);
 }
