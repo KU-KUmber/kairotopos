@@ -1,6 +1,6 @@
 [package]
 name = "kairotopos-provider-ultrasonic"
-description = "Kairotopos provider-ultrasonic"
+description = "Ultrasonic (18-22 kHz) challenge-response presence provider for Kairotopos"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,4 @@ rust-version.workspace = true
 
 [dependencies]
 kairotopos-core.workspace = true
+serde_json.workspace = true

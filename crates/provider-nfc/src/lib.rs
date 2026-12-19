@@ -408,13 +408,7 @@ impl NfcPresenceProvider {
             return Ok(self.reject(challenge, now_ms, tag, "empty_uid", false));
         }
         if challenge.nonce.is_empty() {
-            return Ok(self.reject(
-                challenge,
-                now_ms,
-                tag,
-                "empty_challenge_nonce",
-                false,
-            ));
+            return Ok(self.reject(challenge, now_ms, tag, "empty_challenge_nonce", false));
         }
 
         // 2. Trust anchor: the UID must be explicitly enrolled. An empty
@@ -443,13 +437,7 @@ impl NfcPresenceProvider {
             .last_accepted_counter(&tag.uid)
             .is_some_and(|last| counter <= last)
         {
-            return Ok(self.reject(
-                challenge,
-                now_ms,
-                tag,
-                "read_counter_replayed",
-                true,
-            ));
+            return Ok(self.reject(challenge, now_ms, tag, "read_counter_replayed", true));
         }
 
         // 5. NDEF nonce binding: the payload must contain the challenge nonce
@@ -458,22 +446,10 @@ impl NfcPresenceProvider {
         let nonce_bytes = challenge.nonce.as_bytes();
         if self.config.require_ndef_nonce {
             if nonce_bytes.len() < MIN_NDEF_NONCE_BYTES {
-                return Ok(self.reject(
-                    challenge,
-                    now_ms,
-                    tag,
-                    "challenge_nonce_too_short",
-                    false,
-                ));
+                return Ok(self.reject(challenge, now_ms, tag, "challenge_nonce_too_short", false));
             }
             let Some(ndef_payload) = tag.ndef_payload.as_deref() else {
-                return Ok(self.reject(
-                    challenge,
-                    now_ms,
-                    tag,
-                    "missing_ndef_payload",
-                    true,
-                ));
+                return Ok(self.reject(challenge, now_ms, tag, "missing_ndef_payload", true));
             };
             if !contains_subslice(ndef_payload, nonce_bytes) {
                 return Ok(self.reject(challenge, now_ms, tag, "ndef_nonce_mismatch", true));
@@ -498,13 +474,7 @@ impl NfcPresenceProvider {
         //    A concurrent verification may have advanced it meanwhile, in which
         //    case this read is a replay.
         if !self.commit_counter(&tag.uid, counter) {
-            return Ok(self.reject(
-                challenge,
-                now_ms,
-                tag,
-                "read_counter_replayed",
-                true,
-            ));
+            return Ok(self.reject(challenge, now_ms, tag, "read_counter_replayed", true));
         }
 
         // 8. Confidence: a clean, fully verified tap earns the configured
@@ -519,10 +489,7 @@ impl NfcPresenceProvider {
         if self.config.require_ndef_nonce {
             raw.insert("ndef_nonce_matched".to_string(), Value::Bool(true));
         }
-        raw.insert(
-            "sun_keyed_check".to_string(),
-            Value::Bool(sun_keyed_check),
-        );
+        raw.insert("sun_keyed_check".to_string(), Value::Bool(sun_keyed_check));
         if sun_keyed_check {
             raw.insert("sun_verified".to_string(), Value::Bool(true));
         }
@@ -593,7 +560,9 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 /// Lowercase hex encoding for the `uid_hex` observability field.

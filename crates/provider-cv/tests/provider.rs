@@ -288,7 +288,10 @@ fn accepts_matching_embedding_and_binds_evidence_to_the_challenge() {
     assert_eq!(evidence.collected_at, NOW_MS);
     assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
     assert!(evidence.anti_spoof.is_none());
-    assert!(DEFAULT_BASE_CONFIDENCE < 1.0);
+    assert!(
+        evidence.confidence < 1.0,
+        "the default cap stays below full proof"
+    );
 
     let raw = raw(&evidence);
     assert!((raw["cosine_similarity"].as_f64().unwrap() - 1.0).abs() < 1e-12);
@@ -532,7 +535,7 @@ fn rejects_zero_norm_embedding_even_with_the_most_permissive_threshold() {
 #[test]
 fn default_config_is_unconfigured_and_rejects_everything_fail_closed() {
     let default = CvProviderConfig::default();
-    assert_eq!(default.reference_embedding, Vec::new());
+    assert!(default.reference_embedding.is_empty());
     assert_eq!(default.min_cosine_similarity, DEFAULT_MIN_COSINE_SIMILARITY);
     assert_eq!(default.min_liveness_score, DEFAULT_MIN_LIVENESS_SCORE);
     assert_eq!(default.base_confidence, DEFAULT_BASE_CONFIDENCE);

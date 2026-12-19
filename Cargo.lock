@@ -507,6 +507,7 @@ name = "kairotopos-provider-ultrasonic"
 version = "0.1.0"
 dependencies = [
  "kairotopos-core",
+ "serde_json",
 ]
 
 [[package]]
