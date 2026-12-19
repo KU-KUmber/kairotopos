@@ -30,6 +30,15 @@ fn haversine_one_degree_longitude_at_equator() {
 }
 
 #[test]
+fn haversine_antipodal_is_finite_half_circumference() {
+    // Antipodal points are exactly half the Earth's circumference apart; the
+    // result must stay finite (no NaN from an out-of-domain asin argument).
+    let dist = haversine_m(&p(10.0, 20.0), &p(-10.0, -160.0));
+    assert!(dist.is_finite());
+    approx(dist, std::f64::consts::PI * 6_371_000.0, 1.0);
+}
+
+#[test]
 fn radius_geofence_accepts_inside_rejects_outside() {
     let center = p(0.0, 0.0);
     assert!(point_in_radius(&p(0.0001, 0.0), &center, 100.0));
@@ -94,6 +103,20 @@ fn rssi_distance_matches_path_loss_model() {
 fn rssi_distance_falls_back_to_free_space_for_bad_exponent() {
     approx(
         rssi_to_distance_m(-79, -59, 0.0),
+        rssi_to_distance_m(-79, -59, 2.0),
+        1e-9,
+    );
+}
+
+#[test]
+fn rssi_distance_falls_back_for_non_finite_exponent() {
+    approx(
+        rssi_to_distance_m(-79, -59, f64::NAN),
+        rssi_to_distance_m(-79, -59, 2.0),
+        1e-9,
+    );
+    approx(
+        rssi_to_distance_m(-79, -59, f64::INFINITY),
         rssi_to_distance_m(-79, -59, 2.0),
         1e-9,
     );

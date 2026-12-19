@@ -4,7 +4,7 @@ use kairotopos_core::challenge::ChallengeBuilder;
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::{GeoHint, GeoPoint, PresenceChallenge};
 use kairotopos_core::{Error, Result};
-use kairotopos_provider_gnss::{GnssFix, GnssPresenceProvider, GnssSource};
+use kairotopos_provider_gnss::{GnssFix, GnssPresenceProvider, GnssProviderConfig, GnssSource};
 
 struct MockGnssSource {
     fixes: Vec<GnssFix>,
@@ -188,4 +188,64 @@ fn accepts_point_inside_polygon_rejects_outside() {
 
 fn p0() -> GeoPoint {
     p(0.0, 0.0)
+}
+
+#[test]
+fn default_config_is_valid() {
+    assert!(GnssProviderConfig::default().validate().is_ok());
+}
+
+#[test]
+fn validate_rejects_invalid_config() {
+    let base = GnssProviderConfig::default();
+
+    let mut c = base.clone();
+    c.max_velocity_mps = 0.0;
+    assert!(c.validate().is_err());
+    let mut c = base.clone();
+    c.max_velocity_mps = f64::NAN;
+    assert!(c.validate().is_err());
+
+    let mut c = base.clone();
+    c.min_satellites = 0;
+    assert!(c.validate().is_err());
+
+    let mut c = base.clone();
+    c.max_horizontal_accuracy_m = 0.0;
+    assert!(c.validate().is_err());
+    let mut c = base.clone();
+    c.max_horizontal_accuracy_m = f64::INFINITY;
+    assert!(c.validate().is_err());
+
+    let mut c = base.clone();
+    c.velocity_window_ms = 0;
+    assert!(c.validate().is_err());
+
+    let mut c = base.clone();
+    c.base_confidence = 1.5;
+    assert!(c.validate().is_err());
+    let mut c = base.clone();
+    c.base_confidence = f64::NAN;
+    assert!(c.validate().is_err());
+}
+
+#[test]
+fn invalid_config_sanitized_keeps_confidence_finite() {
+    // `max_horizontal_accuracy_m = 0` and `base_confidence = NaN` would both
+    // poison the confidence math with NaN unless sanitized at construction.
+    let config = GnssProviderConfig {
+        max_horizontal_accuracy_m: 0.0,
+        base_confidence: f64::NAN,
+        ..GnssProviderConfig::default()
+    };
+
+    let mut good = fix(0.0001, 0.0);
+    good.horizontal_accuracy_m = 0.0;
+
+    let p = GnssPresenceProvider::new(Arc::new(MockGnssSource { fixes: vec![good] }))
+        .with_config(config)
+        .with_now_ms(1_000_000);
+    let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
+    assert!(evidence.confidence.is_finite());
+    assert!((0.0..=1.0).contains(&evidence.confidence));
 }

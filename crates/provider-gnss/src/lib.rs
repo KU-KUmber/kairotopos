@@ -7,8 +7,8 @@
 //! The provider is **pure logic**: it consumes fixes through the
 //! [`GnssSource`] trait, which the native/FFI layer implements. A GNSS fix is a
 //! self-asserted location *claim*, not a challenge-response proof, so this
-//! provider caps its confidence below 1.0 and must be fused with a stronger
-//! modality (QR/BLE-GATT/NFC) to reach a high-assurance decision.
+//! provider defaults to a confidence ceiling below 1.0 and must be fused with a
+//! stronger modality (QR/BLE-GATT/NFC) to reach a high-assurance decision.
 
 use std::sync::Arc;
 
@@ -19,6 +19,9 @@ use kairotopos_core::types::{
 };
 use kairotopos_core::Result;
 use kairotopos_geo::{point_in_polygon, point_in_radius, speed_mps};
+
+/// Satellite count at which the quality factor saturates at 1.0.
+const FULL_QUALITY_SATELLITES: f64 = 8.0;
 
 /// A single GNSS fix. Field types are FFI-mappable by design.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,17 +71,17 @@ pub trait GnssSource: Send + Sync {
 /// Tunable thresholds for the GNSS provider.
 #[derive(Debug, Clone)]
 pub struct GnssProviderConfig {
-    /// Reject an implied speed above this bound (m/s).
+    /// Reject an implied speed above this bound (m/s). Must be finite and > 0.
     pub max_velocity_mps: f64,
-    /// Minimum satellites for a usable fix.
+    /// Minimum satellites for a usable fix. Must be at least 1.
     pub min_satellites: u8,
-    /// Reject fixes with horizontal accuracy above this (m).
+    /// Reject fixes with horizontal accuracy above this (m). Must be finite and > 0.
     pub max_horizontal_accuracy_m: f64,
     /// Reject fixes older than this (ms).
     pub max_fix_age_ms: u64,
-    /// Trailing window used for velocity analysis (ms).
+    /// Trailing window used for velocity analysis (ms). Must be > 0.
     pub velocity_window_ms: u64,
-    /// Upper confidence bound for a clean fix (GNSS is never full proof).
+    /// Upper confidence bound for a clean fix (GNSS is never full proof). Must be within [0, 1].
     pub base_confidence: f64,
 }
 
@@ -91,6 +94,81 @@ impl Default for GnssProviderConfig {
             max_fix_age_ms: 30_000,
             velocity_window_ms: 10_000,
             base_confidence: 0.9,
+        }
+    }
+}
+
+impl GnssProviderConfig {
+    /// Validate that every threshold is physically sane.
+    ///
+    /// Returns `Err` with a message describing the first invalid field, so
+    /// callers can reject a misconfigured provider before it runs.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if !self.max_velocity_mps.is_finite() || self.max_velocity_mps <= 0.0 {
+            return Err(format!(
+                "max_velocity_mps must be finite and > 0, got {}",
+                self.max_velocity_mps
+            ));
+        }
+        if self.min_satellites == 0 {
+            return Err(format!(
+                "min_satellites must be at least 1, got {}",
+                self.min_satellites
+            ));
+        }
+        if !self.max_horizontal_accuracy_m.is_finite() || self.max_horizontal_accuracy_m <= 0.0 {
+            return Err(format!(
+                "max_horizontal_accuracy_m must be finite and > 0, got {}",
+                self.max_horizontal_accuracy_m
+            ));
+        }
+        if self.velocity_window_ms == 0 {
+            return Err("velocity_window_ms must be > 0".to_string());
+        }
+        if !(0.0..=1.0).contains(&self.base_confidence) {
+            return Err(format!(
+                "base_confidence must be within [0.0, 1.0], got {}",
+                self.base_confidence
+            ));
+        }
+        Ok(())
+    }
+
+    /// Return a copy with any invalid field replaced by its default value.
+    ///
+    /// This guarantees the provider's downstream `f64` math stays finite even
+    /// when a caller builds a config by hand and skips [`validate`](Self::validate).
+    fn sanitized(&self) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_velocity_mps: if self.max_velocity_mps.is_finite() && self.max_velocity_mps > 0.0 {
+                self.max_velocity_mps
+            } else {
+                defaults.max_velocity_mps
+            },
+            min_satellites: if self.min_satellites > 0 {
+                self.min_satellites
+            } else {
+                defaults.min_satellites
+            },
+            max_horizontal_accuracy_m: if self.max_horizontal_accuracy_m.is_finite()
+                && self.max_horizontal_accuracy_m > 0.0
+            {
+                self.max_horizontal_accuracy_m
+            } else {
+                defaults.max_horizontal_accuracy_m
+            },
+            max_fix_age_ms: self.max_fix_age_ms,
+            velocity_window_ms: if self.velocity_window_ms > 0 {
+                self.velocity_window_ms
+            } else {
+                defaults.velocity_window_ms
+            },
+            base_confidence: if self.base_confidence.is_finite() {
+                self.base_confidence.clamp(0.0, 1.0)
+            } else {
+                defaults.base_confidence
+            },
         }
     }
 }
@@ -111,8 +189,11 @@ impl GnssPresenceProvider {
         }
     }
 
+    /// Replace the configuration, sanitizing invalid fields to their defaults
+    /// so that the provider can never emit non-finite confidence. Use
+    /// [`GnssProviderConfig::validate`] first to reject a bad config explicitly.
     pub fn with_config(mut self, config: GnssProviderConfig) -> Self {
-        self.config = config;
+        self.config = config.sanitized();
         self
     }
 
@@ -122,8 +203,11 @@ impl GnssPresenceProvider {
         self
     }
 
-    fn now(&self) -> u64 {
-        self.now_ms.unwrap_or_else(system_time_ms)
+    fn now(&self) -> Result<u64> {
+        match self.now_ms {
+            Some(ms) => Ok(ms),
+            None => system_time_ms(),
+        }
     }
 
     fn evidence(
@@ -160,7 +244,7 @@ impl PresenceProvider for GnssPresenceProvider {
     }
 
     fn verify(&self, challenge: &PresenceChallenge) -> Result<PresenceEvidence> {
-        let now_ms = self.now();
+        let now_ms = self.now()?;
         let fix = self.source.current_fix()?;
 
         // Structural sanity before anything else.
@@ -186,13 +270,14 @@ impl PresenceProvider for GnssPresenceProvider {
 
         // Geofence constraints (all present constraints must hold).
         if let Some(geo) = &challenge.geo {
+            let position = fix.position();
             if let (Some(center), Some(radius_m)) = (&geo.center, geo.radius_meters) {
-                if !point_in_radius(&fix.position(), center, radius_m) {
+                if !point_in_radius(&position, center, radius_m) {
                     return Ok(self.evidence(challenge, now_ms, 0.0, None));
                 }
             }
             if let Some(polygon) = &geo.polygon {
-                if !point_in_polygon(&fix.position(), polygon) {
+                if !point_in_polygon(&position, polygon) {
                     return Ok(self.evidence(challenge, now_ms, 0.0, None));
                 }
             }
@@ -210,10 +295,8 @@ impl PresenceProvider for GnssPresenceProvider {
         }
 
         // Velocity anomaly over the trailing window.
-        if has_velocity_anomaly(
-            &self.source.recent_fixes(self.config.velocity_window_ms),
-            self.config.max_velocity_mps,
-        ) {
+        let mut recent = self.source.recent_fixes(self.config.velocity_window_ms);
+        if has_velocity_anomaly(&mut recent, self.config.max_velocity_mps) {
             return Ok(self.evidence(
                 challenge,
                 now_ms,
@@ -225,10 +308,14 @@ impl PresenceProvider for GnssPresenceProvider {
             ));
         }
 
-        // Confidence: base (≤0.9) scaled by accuracy quality and satellite count.
+        // Confidence: base (≤1.0) scaled by accuracy quality and satellite count.
+        // `max_horizontal_accuracy_m` and `base_confidence` are sanitized at
+        // construction, so the divisions stay finite; the final clamp guarantees
+        // the result is always within [0, 1].
         let accuracy_factor = 1.0
             - (fix.horizontal_accuracy_m / self.config.max_horizontal_accuracy_m).clamp(0.0, 1.0);
-        let satellite_factor = (f64::from(fix.satellites_used) / 8.0).clamp(0.0, 1.0);
+        let satellite_factor =
+            (f64::from(fix.satellites_used) / FULL_QUALITY_SATELLITES).clamp(0.0, 1.0);
         let confidence =
             (self.config.base_confidence * accuracy_factor * satellite_factor).clamp(0.0, 1.0);
 
@@ -236,15 +323,14 @@ impl PresenceProvider for GnssPresenceProvider {
     }
 }
 
-fn has_velocity_anomaly(fixes: &[GnssFix], max_velocity_mps: f64) -> bool {
+fn has_velocity_anomaly(fixes: &mut [GnssFix], max_velocity_mps: f64) -> bool {
     if fixes.len() < 2 {
         return false;
     }
-    let mut sorted: Vec<&GnssFix> = fixes.iter().collect();
-    sorted.sort_by_key(|f| f.utc_time_ms);
-    for pair in sorted.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
+    fixes.sort_unstable_by_key(|f| f.utc_time_ms);
+    for pair in fixes.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
         if let Some(speed) = speed_mps(&a.position(), a.utc_time_ms, &b.position(), b.utc_time_ms) {
             if speed > max_velocity_mps {
                 return true;
