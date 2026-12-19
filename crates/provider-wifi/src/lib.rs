@@ -32,7 +32,7 @@ use serde_json::Value;
 const RSSI_AT_1M_DBM: i32 = -40;
 
 /// Upper confidence bound for passive (RSSI-only) evidence.
-const RSSI_ONLY_CONFIDENCE_CAP: f64 = 0.5;
+const RSSI_ONLY_CONFIDENCE_CAP: f64 = 0.45;
 
 /// RSSI at/above which *every* observed AP is treated as amplifier-inflated.
 const AMPLIFIER_RSSI_DBM: i32 = -30;

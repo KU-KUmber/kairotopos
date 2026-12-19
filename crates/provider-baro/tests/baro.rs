@@ -55,8 +55,8 @@ fn accepts_reading_within_altitude_band() {
     // 1013.25 hPa maps to ~0 m, inside the default [-500, 9000] band.
     let p = provider(reading(1013.25), vec![], 1_000_000);
     let evidence = p.verify(&challenge()).unwrap();
-    // Accepted at exactly the base confidence (0.5), never above it.
-    assert_eq!(evidence.confidence, 0.5);
+    // Accepted at exactly the base confidence (0.45), never above it.
+    assert_eq!(evidence.confidence, 0.45);
 }
 
 #[test]
@@ -92,6 +92,27 @@ fn rejects_implausible_altitude_jump_with_signal() {
         },
     ];
     let p = provider(reading(1013.25), history, 1_001_000);
+    let evidence = p.verify(&challenge()).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(evidence.anti_spoof.unwrap().velocity_anomaly, Some(true));
+}
+
+#[test]
+fn rejects_jump_between_history_and_current_reading() {
+    // History is internally flat (~0 m), but the current reading (~988 m) jumps
+    // from the last history sample — the current reading must participate in
+    // the jump analysis.
+    let history = vec![
+        BaroReading {
+            pressure_hpa: 1013.25,
+            t_ms: 1_000_000,
+        },
+        BaroReading {
+            pressure_hpa: 1013.25,
+            t_ms: 1_001_000,
+        },
+    ];
+    let p = provider(reading(900.0), history, 1_001_000);
     let evidence = p.verify(&challenge()).unwrap();
     assert_eq!(evidence.confidence, 0.0);
     assert_eq!(evidence.anti_spoof.unwrap().velocity_anomaly, Some(true));

@@ -20,6 +20,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.87"
 license = "MIT"
 repository = "https://github.com/KU-KUmber/kairotopos"
 authors = ["KU-KUmber and the Kairotopos contributors"]

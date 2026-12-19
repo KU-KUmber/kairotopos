@@ -327,7 +327,7 @@ fn has_velocity_anomaly(fixes: &mut [GnssFix], max_velocity_mps: f64) -> bool {
     if fixes.len() < 2 {
         return false;
     }
-    fixes.sort_unstable_by_key(|f| f.utc_time_ms);
+    fixes.sort_by_key(|f| f.utc_time_ms);
     for pair in fixes.windows(2) {
         let a = &pair[0];
         let b = &pair[1];

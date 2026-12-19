@@ -166,7 +166,7 @@ fn passive_rssi_only_caps_confidence() {
     let aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
     let p = provider_with(aps, HashMap::new(), config(trusted()));
     let evidence = p.verify(&challenge()).unwrap();
-    assert_eq!(evidence.confidence, 0.5);
+    assert_eq!(evidence.confidence, 0.45);
 }
 
 #[test]

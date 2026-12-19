@@ -3,6 +3,7 @@ name = "kairotopos-provider-ble"
 description = "BLE beacon proximity and GATT challenge-response provider"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

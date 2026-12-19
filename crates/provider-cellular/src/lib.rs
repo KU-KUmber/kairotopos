@@ -9,7 +9,7 @@
 //! [`CellularSource`] trait, which the native/FFI layer implements. Cell
 //! identity is a self-asserted *claim* (not a challenge-response proof), so
 //! this provider defaults to a low confidence ceiling (`base_confidence =
-//! 0.6`) and must be fused with a stronger modality (QR/BLE-GATT/NFC) to reach
+//! 0.45`) and must be fused with a stronger modality (QR/BLE-GATT/NFC) to reach
 //! a high-assurance decision.
 
 use std::collections::BTreeMap;
@@ -20,6 +20,11 @@ use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresencePr
 use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence, ProviderId};
 use kairotopos_core::Result;
 use serde_json::Value;
+
+/// Confidence ceiling for a cell reading with no timing-advance (TA) value:
+/// without a TA the distance bound cannot be checked, so the claim is even
+/// weaker than a TA-corroborated reading.
+const NO_TIMING_ADVANCE_CONFIDENCE: f64 = 0.2;
 
 /// A single observed cell tower. Field types are FFI-mappable by design.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +81,7 @@ impl Default for CellularProviderConfig {
             timing_advance_distance_factor_m: 550.0,
             max_ta_distance_m: 35_000.0,
             min_signal_dbm: -100,
-            base_confidence: 0.6,
+            base_confidence: 0.45,
         }
     }
 }
@@ -99,6 +104,12 @@ impl CellularProviderConfig {
             return Err(format!(
                 "max_ta_distance_m must be finite and > 0, got {}",
                 self.max_ta_distance_m
+            ));
+        }
+        if self.min_signal_dbm >= 0 {
+            return Err(format!(
+                "min_signal_dbm must be negative, got {}",
+                self.min_signal_dbm
             ));
         }
         if !(0.0..=1.0).contains(&self.base_confidence) {
@@ -261,9 +272,16 @@ impl PresenceProvider for CellularPresenceProvider {
             ));
         }
 
-        // Weak-alone ceiling: cellular corroborates; it never proves presence
-        // on its own. `base_confidence` is sanitized to [0, 1] at construction.
-        Ok(self.evidence(challenge, now_ms, self.config.base_confidence, None))
+        // Confidence: a reading without a timing-advance value cannot be
+        // distance-bounded, so it is reported at a lower ceiling than a
+        // TA-corroborated reading. `base_confidence` is sanitized to [0, 1] at
+        // construction.
+        let confidence = if serving.timing_advance.is_some() {
+            self.config.base_confidence
+        } else {
+            NO_TIMING_ADVANCE_CONFIDENCE
+        };
+        Ok(self.evidence(challenge, now_ms, confidence, None))
     }
 }
 

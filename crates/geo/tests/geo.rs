@@ -123,6 +123,17 @@ fn rssi_distance_falls_back_for_non_finite_exponent() {
 }
 
 #[test]
+fn rssi_distance_handles_extreme_i32_values_without_overflow() {
+    // `i32::MIN - i32::MAX` overflows the i32 subtraction; computing the delta
+    // in f64 avoids the overflow. The result is astronomically large
+    // (10^(~2^31/20) → +inf), but the call must not panic and must not produce
+    // NaN or a negative value from a wrapped subtraction.
+    let distance = rssi_to_distance_m(i32::MIN, i32::MAX, 2.0);
+    assert!(distance.is_sign_positive());
+    assert!(!distance.is_nan());
+}
+
+#[test]
 fn altitude_is_zero_at_sea_level_pressure() {
     approx(altitude_from_pressure_m(1013.25, 1013.25), 0.0, 1e-6);
 }

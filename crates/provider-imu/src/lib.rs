@@ -8,7 +8,7 @@
 //! The provider is **pure logic**: it consumes samples through the
 //! [`ImuSource`] trait, which the native/FFI layer implements. A step count is
 //! a self-asserted motion *claim*, not a challenge-response proof, so this
-//! provider defaults to a confidence ceiling (`base_confidence = 0.5`) below
+//! provider defaults to a confidence ceiling (`base_confidence = 0.45`) below
 //! 1.0 and must be fused with a stronger modality to reach a high-assurance
 //! decision.
 
@@ -111,7 +111,7 @@ impl Default for ImuProviderConfig {
             step_count_tolerance: 0.25,
             sample_duration_ms: 10_000,
             sample_rate_hz: 50,
-            base_confidence: 0.5,
+            base_confidence: 0.45,
         }
     }
 }
@@ -289,9 +289,16 @@ impl PresenceProvider for ImuPresenceProvider {
         }
 
         // Deterministic analysis: order samples by timestamp.
-        samples.sort_unstable_by_key(|s| s.t_ms);
+        samples.sort_by_key(|s| s.t_ms);
 
         let mags: Vec<f64> = samples.iter().map(magnitude_g).collect();
+
+        // A finite sample can still produce a non-finite magnitude when its
+        // squared acceleration overflows to infinity; reject before variance.
+        if mags.iter().any(|m| !m.is_finite()) {
+            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+        }
+
         let variance = gravity_removed_variance(&mags);
         let detected_steps = count_steps(&samples, &mags, self.config.step_detection_threshold_g);
         let target = self.config.step_count_target;

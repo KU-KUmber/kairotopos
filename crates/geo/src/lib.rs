@@ -87,7 +87,10 @@ pub fn rssi_to_distance_m(rssi_dbm: i32, tx_power_dbm: i32, path_loss_exponent: 
     } else {
         path_loss_exponent
     };
-    let ratio = (tx_power_dbm - rssi_dbm) as f64 / (10.0 * n);
+    // Subtract in f64 to avoid i32 overflow when the two dBm values are at
+    // opposite extremes of the i32 range (e.g. i32::MIN and i32::MAX).
+    let delta = f64::from(tx_power_dbm) - f64::from(rssi_dbm);
+    let ratio = delta / (10.0 * n);
     10f64.powf(ratio)
 }
 

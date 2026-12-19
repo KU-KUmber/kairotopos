@@ -9,11 +9,11 @@
 //! The provider is **pure logic**: it consumes a [`NetProbe`] through the
 //! [`IpNetSource`] trait, which the native/FFI layer implements. IP egress is a
 //! self-asserted network claim, not a challenge-response proof, so this
-//! provider caps confidence at [`IpNetProviderConfig::base_confidence`] (0.5 by
+//! provider caps confidence at [`IpNetProviderConfig::base_confidence`] (0.45 by
 //! default) and must be fused with stronger modalities (QR/BLE-GATT/NFC) to
 //! reach a high-assurance decision.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use kairotopos_core::challenge::system_time_ms;
@@ -79,7 +79,7 @@ impl Default for IpNetProviderConfig {
             max_rtt_variance_ms: 50.0,
             flag_datacenter_asn: true,
             min_rtt_samples: 3,
-            base_confidence: 0.5,
+            base_confidence: 0.45,
         }
     }
 }
@@ -236,8 +236,10 @@ impl PresenceProvider for IpNetPresenceProvider {
         let mean_ms = rtt_mean_ms(&probe.rtt_samples);
         let spread_ms = rtt_spread_ms(&probe.rtt_samples);
 
-        // Structural sanity: not enough data to trust the probe at all.
-        if probe.rtt_samples.len() < self.config.min_rtt_samples {
+        // Structural sanity: not enough distinct regional nodes to trust the
+        // probe. `min_rtt_samples` counts *unique nodes*, so several samples
+        // from the same node do not satisfy the requirement.
+        if distinct_rtt_nodes(&probe.rtt_samples) < self.config.min_rtt_samples {
             let mut raw = net_probe_raw(&probe, mean_ms, spread_ms);
             raw.insert("insufficient_samples".to_string(), Value::Bool(true));
             return Ok(self.evidence(challenge, now_ms, 0.0, Some(raw)));
@@ -247,6 +249,14 @@ impl PresenceProvider for IpNetPresenceProvider {
         if self.config.flag_datacenter_asn && probe.is_datacenter_asn {
             let mut raw = net_probe_raw(&probe, mean_ms, spread_ms);
             raw.insert("datacenter_asn_detected".to_string(), Value::Bool(true));
+            return Ok(self.evidence(challenge, now_ms, 0.0, Some(raw)));
+        }
+
+        // Without a resolvable ASN we cannot trust `is_datacenter_asn == false`
+        // (the egress could be anything); fail closed.
+        if probe.asn.is_none() {
+            let mut raw = net_probe_raw(&probe, mean_ms, spread_ms);
+            raw.insert("missing_asn".to_string(), Value::Bool(true));
             return Ok(self.evidence(challenge, now_ms, 0.0, Some(raw)));
         }
 
@@ -285,6 +295,15 @@ impl PresenceProvider for IpNetPresenceProvider {
             Some(net_probe_raw(&probe, mean_ms, spread_ms)),
         ))
     }
+}
+
+/// Number of distinct regional nodes represented by the RTT samples.
+fn distinct_rtt_nodes(samples: &[RttSample]) -> usize {
+    samples
+        .iter()
+        .map(|s| s.node.as_str())
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Arithmetic mean of the RTT samples, in milliseconds.

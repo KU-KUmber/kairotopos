@@ -3,6 +3,7 @@ name = "kairotopos-provider-ip-net"
 description = "IP/network egress heuristic provider (ASN, RTT, VPN/proxy)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

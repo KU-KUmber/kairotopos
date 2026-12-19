@@ -110,7 +110,12 @@ pub trait BleSource: Send + Sync {
     /// Scan for BLE advertisements for up to `timeout_ms`.
     fn scan(&self, timeout_ms: u64) -> Result<Vec<BleAdvertisement>>;
     /// Send `challenge` to a beacon over GATT and return its response.
-    fn gatt_challenge(&self, address: Vec<u8>, challenge: Vec<u8>) -> Result<Vec<u8>>;
+    ///
+    /// `Ok(None)` means the beacon offers no GATT challenge-response service
+    /// (the caller falls back to the passive path); `Ok(Some(bytes))` is the
+    /// response; `Err` is an operational failure that must be propagated, not
+    /// silently downgraded.
+    fn gatt_challenge(&self, address: Vec<u8>, challenge: Vec<u8>) -> Result<Option<Vec<u8>>>;
 }
 
 /// Tunable thresholds for the BLE provider.
@@ -143,7 +148,7 @@ impl Default for BleProviderConfig {
             trusted_addresses: Vec::new(),
             max_scan_age_ms: 10_000,
             gatt_latency_ms: 1_000,
-            passive_confidence_cap: 0.5,
+            passive_confidence_cap: 0.45,
             base_confidence: 0.9,
         }
     }
@@ -301,27 +306,27 @@ impl BlePresenceProvider {
         ad: &BleAdvertisement,
         now_ms: u64,
         distance_m: f64,
-    ) -> PresenceEvidence {
+    ) -> Result<PresenceEvidence> {
         let proximity = proximity_factor(distance_m, self.config.proximity_threshold_m);
 
         // Without a secret there is nothing to verify, so the observation stays
         // passive.
         if self.challenge_secret.is_empty() {
             let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-            return self.evidence(challenge, now_ms, confidence, None);
+            return Ok(self.evidence(challenge, now_ms, confidence, None));
         }
 
         let challenge_bytes = challenge.nonce.as_bytes().to_vec();
         let started = Instant::now();
         let response = match self
             .source
-            .gatt_challenge(ad.address.clone(), challenge_bytes.clone())
+            .gatt_challenge(ad.address.clone(), challenge_bytes.clone())?
         {
-            Ok(bytes) => bytes,
+            Some(bytes) => bytes,
             // The beacon offers no GATT challenge-response: passive.
-            Err(_) => {
+            None => {
                 let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-                return self.evidence(challenge, now_ms, confidence, None);
+                return Ok(self.evidence(challenge, now_ms, confidence, None));
             }
         };
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -329,7 +334,7 @@ impl BlePresenceProvider {
         // A response slower than the budget fails closed: a network relay cannot
         // meet the latency bound.
         if latency_ms > self.config.gatt_latency_ms {
-            return self.evidence(
+            return Ok(self.evidence(
                 challenge,
                 now_ms,
                 0.0,
@@ -337,13 +342,13 @@ impl BlePresenceProvider {
                     timestamp_delta_ms: Some(i64::try_from(latency_ms).unwrap_or(i64::MAX)),
                     ..AntiSpoofSignals::default()
                 }),
-            );
+            ));
         }
 
         let expected =
             gatt_challenge_response(&self.challenge_secret, &challenge_bytes, &ad.address);
-        if response != expected {
-            return self.evidence(
+        if !constant_time_eq(&response, &expected) {
+            return Ok(self.evidence(
                 challenge,
                 now_ms,
                 0.0,
@@ -351,11 +356,11 @@ impl BlePresenceProvider {
                     replay_detected: Some(true),
                     ..AntiSpoofSignals::default()
                 }),
-            );
+            ));
         }
 
         let confidence = (self.config.base_confidence * proximity).clamp(0.0, 1.0);
-        self.evidence(challenge, now_ms, confidence, None)
+        Ok(self.evidence(challenge, now_ms, confidence, None))
     }
 }
 
@@ -381,8 +386,12 @@ impl PresenceProvider for BlePresenceProvider {
             if !ad.trusted(&self.config) {
                 continue;
             }
-            // Freshness.
-            if now_ms.saturating_sub(ad.scanned_at_ms) > self.config.max_scan_age_ms {
+            // Freshness: reject an advertisement timestamped in the future, then
+            // reject one older than the allowed age.
+            if ad.scanned_at_ms > now_ms {
+                continue;
+            }
+            if now_ms - ad.scanned_at_ms > self.config.max_scan_age_ms {
                 continue;
             }
             // Distance requires a known transmit power.
@@ -398,7 +407,7 @@ impl PresenceProvider for BlePresenceProvider {
                 continue;
             }
 
-            return Ok(self.evaluate(challenge, ad, now_ms, distance));
+            return self.evaluate(challenge, ad, now_ms, distance);
         }
 
         // No trusted, fresh, in-range beacon.
@@ -425,6 +434,19 @@ pub fn gatt_challenge_response(secret: &[u8], challenge_bytes: &[u8], address: &
         // HMAC-SHA256 accepts keys of any length, so this branch is unreachable.
         Err(_) => Vec::new(),
     }
+}
+
+/// Constant-time byte-slice equality, used to compare a GATT response against
+/// its expected HMAC without leaking timing information.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Decode a hex-encoded UUID string (ignoring separators and an optional `0x`).

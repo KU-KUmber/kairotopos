@@ -105,17 +105,17 @@ fn accepts_matching_step_count() {
     let p = provider(walking_trace(8, 4000, 50), 8, 1_000_000);
     let evidence = p.verify(&challenge(1_000_000)).unwrap();
     assert!(evidence.confidence > 0.0);
-    assert!(evidence.confidence <= 0.5);
+    assert!(evidence.confidence <= 0.45);
     assert!(evidence.anti_spoof.is_none());
 }
 
 #[test]
 fn imperfect_match_within_tolerance_gets_lower_confidence() {
     // 8 detected steps vs 10 expected: within the 25% tolerance, accepted but
-    // scaled down from `base_confidence` (0.5 * (1 - 0.2/0.25) = 0.1).
+    // scaled down from `base_confidence` (0.45 * (1 - 0.2/0.25) = 0.09).
     let p = provider(walking_trace(8, 4000, 50), 10, 1_000_000);
     let evidence = p.verify(&challenge(1_000_000)).unwrap();
-    assert!((evidence.confidence - 0.1).abs() < 1e-9);
+    assert!((evidence.confidence - 0.09).abs() < 1e-9);
 }
 
 #[test]
@@ -139,13 +139,25 @@ fn accepts_static_stream_claiming_static() {
     let p = provider(static_trace(4000, 50), 0, 1_000_000);
     let evidence = p.verify(&challenge(1_000_000)).unwrap();
     assert!(evidence.confidence > 0.0);
-    assert!((evidence.confidence - 0.5).abs() < 1e-12);
+    assert!((evidence.confidence - 0.45).abs() < 1e-12);
 }
 
 #[test]
 fn rejects_non_finite_sample() {
     let mut samples = walking_trace(8, 4000, 50);
     samples[10].ax = f64::NAN;
+    let p = provider(samples, 8, 1_000_000);
+    let evidence = p.verify(&challenge(1_000_000)).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert!(evidence.anti_spoof.is_none());
+}
+
+#[test]
+fn rejects_overflowing_finite_acceleration() {
+    // f64::MAX is finite, so `is_finite()` passes, but squaring it overflows to
+    // infinity and would poison the variance with NaN unless rejected.
+    let mut samples = walking_trace(8, 4000, 50);
+    samples[10].az = f64::MAX;
     let p = provider(samples, 8, 1_000_000);
     let evidence = p.verify(&challenge(1_000_000)).unwrap();
     assert_eq!(evidence.confidence, 0.0);

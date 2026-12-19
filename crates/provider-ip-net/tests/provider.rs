@@ -71,7 +71,7 @@ fn accepts_residential_asn_with_low_consistent_rtt() {
     let evidence = p.verify(&challenge()).unwrap();
     assert_eq!(evidence.kind, EvidenceKind::IpNet);
     assert!(evidence.confidence > 0.0);
-    assert!(evidence.confidence <= 0.5);
+    assert!(evidence.confidence <= 0.45);
     assert!(evidence.confidence < 1.0);
     assert!(evidence.raw.is_some());
 }
@@ -161,7 +161,7 @@ fn confidence_is_capped_at_base_confidence() {
     // 1.0, so confidence equals base_confidence (never above it, never 1.0).
     let p = provider(
         probe(
-            None,
+            Some(12_345),
             false,
             vec![
                 sample("eu-1", 0, 1),
@@ -172,7 +172,51 @@ fn confidence_is_capped_at_base_confidence() {
         1_000_000,
     );
     let evidence = p.verify(&challenge()).unwrap();
-    assert_eq!(evidence.confidence, 0.5);
+    assert_eq!(evidence.confidence, 0.45);
+}
+
+#[test]
+fn min_rtt_samples_counts_distinct_nodes() {
+    // Three samples, but all from the same node: only 1 distinct node is
+    // observed, below the default `min_rtt_samples` of 3.
+    let p = provider(
+        probe(
+            Some(12_345),
+            false,
+            vec![
+                sample("eu-1", 20, 999_000),
+                sample("eu-1", 21, 999_010),
+                sample("eu-1", 22, 999_020),
+            ],
+        ),
+        1_000_000,
+    );
+    let evidence = p.verify(&challenge()).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    let raw = evidence.raw.unwrap();
+    assert_eq!(raw.get("insufficient_samples"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn rejects_missing_asn() {
+    // A resolvable ASN is required before a `is_datacenter_asn == false` claim
+    // can be trusted.
+    let p = provider(
+        probe(
+            None,
+            false,
+            vec![
+                sample("eu-1", 20, 999_000),
+                sample("eu-2", 20, 999_010),
+                sample("eu-3", 20, 999_020),
+            ],
+        ),
+        1_000_000,
+    );
+    let evidence = p.verify(&challenge()).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    let raw = evidence.raw.unwrap();
+    assert_eq!(raw.get("missing_asn"), Some(&Value::Bool(true)));
 }
 
 #[test]
@@ -196,7 +240,7 @@ fn datacenter_flag_can_be_disabled() {
     .with_now_ms(1_000_000);
     let evidence = p.verify(&challenge()).unwrap();
     assert!(evidence.confidence > 0.0);
-    assert!(evidence.confidence <= 0.5);
+    assert!(evidence.confidence <= 0.45);
 }
 
 #[test]
@@ -248,5 +292,5 @@ fn invalid_config_sanitized_keeps_confidence_finite() {
     .with_now_ms(1_000_000);
     let evidence = p.verify(&challenge()).unwrap();
     assert!(evidence.confidence.is_finite());
-    assert!((0.0..=0.5).contains(&evidence.confidence));
+    assert!((0.0..=0.45).contains(&evidence.confidence));
 }

@@ -3,6 +3,7 @@ name = "kairotopos-provider-qr-dynamic"
 description = "Dynamic QR / TOTP presence provider for Kairotopos — anti-replay proof via a physically-scanned code."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

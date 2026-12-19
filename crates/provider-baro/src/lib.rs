@@ -8,7 +8,7 @@
 //! [`BaroSource`] trait, which the native/FFI layer implements. A pressure
 //! reading is a self-asserted altitude *claim*, not a challenge-response proof,
 //! so this provider defaults to a low confidence ceiling (`base_confidence =
-//! 0.5`) and is intended to corroborate a stronger modality (QR, BLE-GATT, NFC).
+//! 0.45`) and is intended to corroborate a stronger modality (QR, BLE-GATT, NFC).
 
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ impl Default for BaroProviderConfig {
             expected_altitude_max_m: 9_000.0,
             max_altitude_jump_m: 100.0,
             history_window_ms: 10_000,
-            base_confidence: 0.5,
+            base_confidence: 0.45,
         }
     }
 }
@@ -265,6 +265,7 @@ impl PresenceProvider for BaroPresenceProvider {
             .read_pressure_history(self.config.history_window_ms)?;
         if has_altitude_jump(
             &mut history,
+            &reading,
             self.config.sea_level_hpa,
             self.config.max_altitude_jump_m,
         ) {
@@ -289,28 +290,43 @@ impl PresenceProvider for BaroPresenceProvider {
 /// Whether any consecutive pair of readings (ordered by time) implies an
 /// altitude change larger than `max_altitude_jump_m`.
 ///
+/// The current `reading` is also compared against the most recent history
+/// sample, so a jump between the trailing window and "now" is detected even when
+/// the history is internally flat.
+///
 /// Non-physical history readings are ignored, matching how the current reading's
 /// structural-sanity check treats them.
 fn has_altitude_jump(
     readings: &mut [BaroReading],
+    current: &BaroReading,
     sea_level_hpa: f64,
     max_altitude_jump_m: f64,
 ) -> bool {
-    if readings.len() < 2 {
-        return false;
-    }
-    readings.sort_unstable_by_key(|r| r.t_ms);
+    readings.sort_by_key(|r| r.t_ms);
     for pair in readings.windows(2) {
         let a = &pair[0];
         let b = &pair[1];
         if !a.pressure_valid() || !b.pressure_valid() {
             continue;
         }
-        let alt_a = altitude_from_pressure_m(a.pressure_hpa, sea_level_hpa);
-        let alt_b = altitude_from_pressure_m(b.pressure_hpa, sea_level_hpa);
-        if (alt_b - alt_a).abs() > max_altitude_jump_m {
+        if altitude_delta(a, b, sea_level_hpa) > max_altitude_jump_m {
             return true;
         }
     }
+    // Compare the latest valid history sample with the current reading.
+    if current.pressure_valid() {
+        if let Some(last) = readings.iter().rev().find(|r| r.pressure_valid()) {
+            if altitude_delta(last, current, sea_level_hpa) > max_altitude_jump_m {
+                return true;
+            }
+        }
+    }
     false
+}
+
+/// Absolute altitude difference between two valid readings.
+fn altitude_delta(a: &BaroReading, b: &BaroReading, sea_level_hpa: f64) -> f64 {
+    let alt_a = altitude_from_pressure_m(a.pressure_hpa, sea_level_hpa);
+    let alt_b = altitude_from_pressure_m(b.pressure_hpa, sea_level_hpa);
+    (alt_b - alt_a).abs()
 }

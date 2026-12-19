@@ -70,7 +70,9 @@ fn accepts_expected_serving_cell() {
     let evidence = p.verify(&challenge()).unwrap();
     assert_eq!(evidence.provider_id, "cellular");
     assert!(evidence.confidence > 0.0);
-    assert_eq!(evidence.confidence, 0.6);
+    // No timing-advance value → the reading cannot be distance-bounded and is
+    // reported at the low no-TA ceiling.
+    assert_eq!(evidence.confidence, 0.2);
     assert!(evidence.raw.is_none());
 }
 
@@ -105,7 +107,8 @@ fn accepts_ta_within_distance() {
     cell.timing_advance = Some(10);
     let p = provider(cell, trusted_config());
     let evidence = p.verify(&challenge()).unwrap();
-    assert!(evidence.confidence > 0.0);
+    // Timing advance present and within distance → base confidence.
+    assert_eq!(evidence.confidence, 0.45);
 }
 
 #[test]
@@ -166,6 +169,13 @@ fn validate_rejects_invalid_config() {
     assert!(c.validate().is_err());
     let mut c = base.clone();
     c.max_ta_distance_m = f64::INFINITY;
+    assert!(c.validate().is_err());
+
+    let mut c = base.clone();
+    c.min_signal_dbm = 0;
+    assert!(c.validate().is_err());
+    let mut c = base.clone();
+    c.min_signal_dbm = 10;
     assert!(c.validate().is_err());
 
     let mut c = base.clone();
