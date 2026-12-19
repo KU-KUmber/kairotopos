@@ -244,7 +244,7 @@ fn accepts_capture_carrying_the_challenge_nonce() {
     assert_eq!(anti_spoof.velocity_anomaly, None);
 
     let raw = evidence.raw.expect("success carries raw diagnostics");
-    assert!(raw.get("rejection_reason").is_none());
+    assert!(!raw.contains_key("rejection_reason"));
     assert_eq!(raw["crc_valid"], Value::Bool(true));
     assert_eq!(raw["preamble_locked"], Value::Bool(true));
     assert_eq!(raw["decoded_nonce"], Value::String(NONCE.to_string()));
@@ -300,7 +300,7 @@ fn accepts_noisy_capture_with_leading_offset() {
     );
     assert_eq!(evidence.confidence, config.base_confidence);
     let raw = evidence.raw.unwrap();
-    assert!(raw.get("rejection_reason").is_none());
+    assert!(!raw.contains_key("rejection_reason"));
     assert_eq!(raw["crc_valid"], Value::Bool(true));
     assert_eq!(raw["decoded_nonce"], Value::String(nonce.to_string()));
     let snr_db = raw["snr_db"].as_f64().unwrap();
@@ -397,7 +397,7 @@ fn rejects_stale_capture_as_replay() {
         Value::from(config.max_capture_age_ms + 1)
     );
     // Staleness is checked before demodulation, so no signal metrics are added.
-    assert!(raw.get("snr_db").is_none());
+    assert!(!raw.contains_key("snr_db"));
 }
 
 #[test]
@@ -425,7 +425,6 @@ fn rejects_future_dated_capture_as_replay() {
 
 #[test]
 fn rejects_silent_capture() {
-    let config = UltrasonicProviderConfig::default();
     let source = Arc::new(MockSource::new(capture_at(vec![0i16; 96_000], NOW_MS)));
     let provider = provider(source, NOW_MS);
 
@@ -481,7 +480,7 @@ fn rejects_broadband_noise_without_a_code() {
     assert!(evidence.anti_spoof.is_none());
     let raw = evidence.raw.unwrap();
     assert!(
-        raw.get("snr_db").is_some(),
+        raw.contains_key("snr_db"),
         "post-capture diagnostics are present"
     );
     let reason = raw["rejection_reason"].as_str().unwrap();
@@ -679,7 +678,7 @@ fn honours_custom_symbol_and_capture_durations() {
     let evidence = provider.verify(&challenge("abcdefghijklmnop")).unwrap();
     assert_eq!(evidence.confidence, config.base_confidence);
     let raw = evidence.raw.unwrap();
-    assert!(raw.get("rejection_reason").is_none());
+    assert!(!raw.contains_key("rejection_reason"));
     assert_eq!(raw["symbol_duration_ms"], Value::from(4u32));
     assert_eq!(source.capture_durations(), vec![800]);
 }

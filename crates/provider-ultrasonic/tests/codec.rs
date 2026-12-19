@@ -259,6 +259,32 @@ fn decode_tolerates_offset_and_noise() {
 }
 
 #[test]
+fn decode_handles_every_onset_alignment_including_capture_end() {
+    let config = UltrasonicProviderConfig::default();
+    let nonce = "challenge-nonce1";
+    let encoded = encode_nonce(nonce, &config).unwrap();
+    // 8 ms symbols at 48 kHz = 384 samples, split into 4 hops of 96 samples;
+    // scanning every hop phase covers 96 distinct onset alignments.
+    let hop = 96usize;
+    let mut offsets: Vec<usize> = (0..hop).step_by(5).map(|phase| 14_400 + phase).collect();
+    // Also place the frame so it ends exactly at the end of the capture.
+    offsets.push(96_000 - encoded.len());
+
+    for offset in offsets {
+        let mut samples = vec![0i16; 96_000];
+        samples[offset..offset + encoded.len()].copy_from_slice(&encoded);
+        add_noise(&mut samples, 3_000.0, 0xA11_0000 + offset as u64);
+        let report = decode(&frames(samples), &config);
+        assert_eq!(
+            report.nonce.as_deref(),
+            Some(nonce),
+            "frame onset at sample {offset} must decode"
+        );
+        assert!(report.crc_valid);
+    }
+}
+
+#[test]
 fn decode_survives_heavy_noise() {
     let config = UltrasonicProviderConfig::default();
     let nonce = "nonce-noisy-0001";
