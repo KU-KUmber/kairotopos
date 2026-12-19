@@ -385,6 +385,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-geo"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
+name = "kairotopos-provider-gnss"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "kairotopos-geo",
+]
+
+[[package]]
 name = "kairotopos-provider-qr-dynamic"
 version = "0.1.0"
 dependencies = [

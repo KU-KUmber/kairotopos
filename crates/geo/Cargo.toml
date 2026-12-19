@@ -1,0 +1,11 @@
+[package]
+name = "kairotopos-geo"
+description = "Pure geospatial math shared by Kairotopos providers: haversine, geofencing, velocity, RSSI distance and altitude."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
