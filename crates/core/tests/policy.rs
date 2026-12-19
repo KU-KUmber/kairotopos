@@ -1,0 +1,104 @@
+use std::collections::HashMap;
+
+use kairotopos_core::policy::{Policy, PolicyEngine, Rule};
+use kairotopos_core::types::{EvidenceKind, PresenceDecision, PresenceEvidence};
+
+fn evidence(provider_id: &str, confidence: f64) -> PresenceEvidence {
+    PresenceEvidence {
+        provider_id: provider_id.to_string(),
+        kind: EvidenceKind::Custom,
+        challenge_id: "c1".to_string(),
+        nonce: "n1".to_string(),
+        collected_at: 0,
+        confidence,
+        raw: None,
+        anti_spoof: None,
+    }
+}
+
+fn map(entries: &[(&str, f64)]) -> HashMap<String, PresenceEvidence> {
+    entries
+        .iter()
+        .map(|(id, confidence)| (id.to_string(), evidence(id, *confidence)))
+        .collect()
+}
+
+fn policy(rule: Rule) -> Policy {
+    Policy {
+        id: "p".to_string(),
+        rule,
+        threshold: None,
+        fallbacks: vec![],
+        min_contributors: None,
+    }
+}
+
+#[test]
+fn and_takes_the_weakest_link() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::All(vec![Rule::provider("a"), Rule::provider("b")]));
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.4)]), false);
+    assert!((result.confidence - 0.4).abs() < 1e-9);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
+}
+
+#[test]
+fn or_takes_the_strongest_contributor() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::Any(vec![Rule::provider("a"), Rule::provider("b")]));
+    let result = engine.evaluate(&policy, &map(&[("a", 0.2), ("b", 0.9)]), false);
+    assert!((result.confidence - 0.9).abs() < 1e-9);
+    assert_eq!(result.decision, PresenceDecision::Accepted);
+}
+
+#[test]
+fn weighted_node_computes_the_weighted_mean() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::Weighted(vec![
+        kairotopos_core::policy::WeightedEntry {
+            rule: Rule::provider("a"),
+            weight: Some(3.0),
+        },
+        kairotopos_core::policy::WeightedEntry {
+            rule: Rule::provider("b"),
+            weight: Some(1.0),
+        },
+    ]));
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.0)]), false);
+    assert!((result.confidence - 0.75).abs() < 1e-9);
+}
+
+#[test]
+fn threshold_gate_zeroes_out_insufficient_children() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::Threshold {
+        threshold: 0.8,
+        rule: Box::new(Rule::provider("a")),
+    });
+    let result = engine.evaluate(&policy, &map(&[("a", 0.7)]), false);
+    assert_eq!(result.confidence, 0.0);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
+}
+
+#[test]
+fn missing_provider_is_skipped() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::provider("missing"));
+    let result = engine.evaluate(&policy, &HashMap::new(), false);
+    assert_eq!(result.confidence, 0.0);
+    assert!(result.contributions[0].skipped_reason.is_some());
+}
+
+#[test]
+fn min_contributors_forces_insufficient() {
+    let engine = PolicyEngine::new();
+    let policy = Policy {
+        id: "p".to_string(),
+        rule: Rule::All(vec![Rule::provider("a"), Rule::provider("b")]),
+        threshold: None,
+        fallbacks: vec![],
+        min_contributors: Some(2),
+    };
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.0)]), false);
+    assert_eq!(result.decision, PresenceDecision::Insufficient);
+}

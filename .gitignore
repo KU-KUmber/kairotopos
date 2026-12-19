@@ -1,9 +1,6 @@
-node_modules/
-dist/
-coverage/
-.turbo/
-*.tsbuildinfo
-*.log
+/target
+**/*.rs.bk
+*.profraw
 .DS_Store
 .env
 .env.*

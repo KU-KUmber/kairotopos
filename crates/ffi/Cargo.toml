@@ -1,0 +1,16 @@
+[package]
+name = "kairotopos-ffi"
+description = "uniffi-rs bindings exposing the Kairotopos core to Swift and Kotlin."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+kairotopos-core.workspace = true
+kairotopos-totp.workspace = true
+uniffi.workspace = true

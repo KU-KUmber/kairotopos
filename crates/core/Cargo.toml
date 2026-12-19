@@ -1,0 +1,17 @@
+[package]
+name = "kairotopos-core"
+description = "Platform-agnostic core of Kairotopos: PresenceProvider trait, PolicyEngine, PresenceVerifier and Ed25519 payload signing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+rand.workspace = true
+uuid.workspace = true

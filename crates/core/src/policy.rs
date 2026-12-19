@@ -1,0 +1,230 @@
+//! Policy rule tree and the pure evaluation engine.
+
+use std::collections::HashMap;
+
+use crate::types::{
+    Contribution, EvaluationResult, PresenceDecision, PresenceEvidence, ProviderId,
+};
+
+/// A leaf rule referencing a single provider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderRule {
+    pub provider_id: ProviderId,
+    pub weight: Option<f64>,
+}
+
+/// A weighted child inside a `Rule::Weighted` node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeightedEntry {
+    pub rule: Rule,
+    pub weight: Option<f64>,
+}
+
+/// Recursive rule tree that composes providers with logic operators.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rule {
+    /// Leaf referencing a single provider.
+    Provider(ProviderRule),
+    /// Logical AND: confidence is the minimum of children (weakest link).
+    All(Vec<Rule>),
+    /// Logical OR: confidence is the maximum of children.
+    Any(Vec<Rule>),
+    /// Weighted average over children.
+    Weighted(Vec<WeightedEntry>),
+    /// Hard gate: child confidence is kept only when it reaches `threshold`.
+    Threshold { threshold: f64, rule: Box<Rule> },
+}
+
+impl Rule {
+    /// Shorthand for a provider leaf with an optional weight.
+    pub fn provider(provider_id: impl Into<String>) -> Self {
+        Rule::Provider(ProviderRule {
+            provider_id: provider_id.into(),
+            weight: None,
+        })
+    }
+}
+
+/// A named policy combining a rule tree with an accept threshold and fallbacks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Policy {
+    pub id: String,
+    pub rule: Rule,
+    pub threshold: Option<f64>,
+    /// Ordered backup providers substituted for any unavailable primary.
+    pub fallbacks: Vec<ProviderId>,
+    pub min_contributors: Option<usize>,
+}
+
+const DEFAULT_THRESHOLD: f64 = 0.5;
+
+fn clamp01(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
+/// Pure policy evaluator.
+///
+/// Combines per-provider evidence into a single confidence score using a
+/// recursive rule tree. The engine has no I/O and no knowledge of hardware:
+/// it only sees the evidence map produced upstream, which keeps it fully
+/// unit-testable.
+#[derive(Debug, Default)]
+pub struct PolicyEngine;
+
+impl PolicyEngine {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn evaluate(
+        &self,
+        policy: &Policy,
+        evidence: &HashMap<ProviderId, PresenceEvidence>,
+        degraded: bool,
+    ) -> EvaluationResult {
+        let mut contributions = Vec::new();
+        let confidence = clamp01(eval_rule(&policy.rule, evidence, 1.0, &mut contributions));
+        let threshold = policy.threshold.unwrap_or(DEFAULT_THRESHOLD);
+        let active = contributions
+            .iter()
+            .filter(|c| c.evidence.is_some() && c.confidence > 0.0)
+            .count();
+        let meets_minimum = policy.min_contributors.is_none_or(|m| active >= m);
+
+        let decision = if !meets_minimum {
+            PresenceDecision::Insufficient
+        } else if confidence >= threshold {
+            PresenceDecision::Accepted
+        } else {
+            PresenceDecision::Rejected
+        };
+
+        EvaluationResult {
+            policy_id: policy.id.clone(),
+            decision,
+            confidence,
+            threshold,
+            contributions,
+            degraded,
+            reason: describe(
+                decision,
+                confidence,
+                threshold,
+                active,
+                policy.min_contributors,
+            ),
+        }
+    }
+}
+
+fn eval_rule(
+    rule: &Rule,
+    evidence: &HashMap<ProviderId, PresenceEvidence>,
+    weight: f64,
+    contributions: &mut Vec<Contribution>,
+) -> f64 {
+    match rule {
+        Rule::Provider(ProviderRule {
+            provider_id,
+            weight: local,
+        }) => {
+            let local_weight = local.unwrap_or(1.0);
+            match evidence.get(provider_id) {
+                Some(ev) => {
+                    let confidence = clamp01(ev.confidence);
+                    contributions.push(Contribution {
+                        provider_id: provider_id.clone(),
+                        weight: local_weight * weight,
+                        confidence,
+                        evidence: Some(ev.clone()),
+                        skipped_reason: None,
+                    });
+                    confidence
+                }
+                None => {
+                    contributions.push(Contribution {
+                        provider_id: provider_id.clone(),
+                        weight: local_weight * weight,
+                        confidence: 0.0,
+                        evidence: None,
+                        skipped_reason: Some("no evidence available".to_string()),
+                    });
+                    0.0
+                }
+            }
+        }
+        Rule::All(rules) => {
+            let scores: Vec<f64> = rules
+                .iter()
+                .map(|r| eval_rule(r, evidence, weight, contributions))
+                .collect();
+            if scores.is_empty() {
+                0.0
+            } else {
+                scores.into_iter().fold(f64::INFINITY, f64::min)
+            }
+        }
+        Rule::Any(rules) => {
+            let scores: Vec<f64> = rules
+                .iter()
+                .map(|r| eval_rule(r, evidence, weight, contributions))
+                .collect();
+            if scores.is_empty() {
+                0.0
+            } else {
+                scores.into_iter().fold(f64::NEG_INFINITY, f64::max)
+            }
+        }
+        Rule::Weighted(entries) => {
+            let total: f64 = entries.iter().map(|e| e.weight.unwrap_or(1.0)).sum();
+            if total <= 0.0 {
+                return 0.0;
+            }
+            let mut weighted = 0.0;
+            for entry in entries {
+                let entry_weight = entry.weight.unwrap_or(1.0);
+                let score = eval_rule(
+                    &entry.rule,
+                    evidence,
+                    (entry_weight / total) * weight,
+                    contributions,
+                );
+                weighted += entry_weight * score;
+            }
+            weighted / total
+        }
+        Rule::Threshold { threshold, rule } => {
+            let score = eval_rule(rule, evidence, weight, contributions);
+            if score >= *threshold {
+                score
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+fn describe(
+    decision: PresenceDecision,
+    confidence: f64,
+    threshold: f64,
+    active: usize,
+    min_contributors: Option<usize>,
+) -> String {
+    match decision {
+        PresenceDecision::Accepted => format!(
+            "accepted with confidence {confidence:.3} >= {threshold} using {active} provider(s)"
+        ),
+        PresenceDecision::Rejected => {
+            format!("rejected: confidence {confidence:.3} < {threshold}")
+        }
+        PresenceDecision::Insufficient => format!(
+            "insufficient: only {active} provider(s) contributed (minimum {})",
+            min_contributors.unwrap_or(0)
+        ),
+    }
+}

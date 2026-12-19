@@ -1,0 +1,153 @@
+//! # kairotopos-verifier
+//!
+//! Server-side validation for Kairotopos: verifies the integrity and freshness
+//! of a [`SignedPresencePayload`] produced by the client SDK, and validates
+//! TOTP tokens against a shared secret.
+
+use kairotopos_core::challenge::system_time_ms;
+use kairotopos_core::signer::Ed25519Verifier;
+use kairotopos_core::types::{PresenceDecision, SignedPresencePayload, PAYLOAD_SCHEMA};
+use kairotopos_core::Result;
+use kairotopos_totp::{verify_totp, TotpAlgorithm, TotpVerification};
+
+/// Outcome of a payload verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationResult {
+    pub valid: bool,
+    pub reason: Option<String>,
+}
+
+/// Verifies signed presence payloads against an Ed25519 public key.
+pub struct PresencePayloadVerifier {
+    verifier: Ed25519Verifier,
+    now_ms: Option<u64>,
+    max_clock_skew_ms: u64,
+}
+
+impl PresencePayloadVerifier {
+    /// Build a verifier from a 32-byte Ed25519 public key.
+    pub fn new(public_key: &[u8; 32]) -> Result<Self> {
+        Ok(Self {
+            verifier: Ed25519Verifier::from_public(public_key)?,
+            now_ms: None,
+            max_clock_skew_ms: 0,
+        })
+    }
+
+    /// Override the current time for deterministic tests.
+    pub fn now_ms(mut self, value: u64) -> Self {
+        self.now_ms = Some(value);
+        self
+    }
+
+    /// Extra tolerance added to every expiry check, in milliseconds.
+    pub fn max_clock_skew_ms(mut self, value: u64) -> Self {
+        self.max_clock_skew_ms = value;
+        self
+    }
+
+    fn now(&self) -> u64 {
+        self.now_ms.unwrap_or_else(system_time_ms)
+    }
+
+    /// Verify, in order: signature, schema, payload/challenge freshness, decision.
+    pub fn verify(&self, envelope: &SignedPresencePayload) -> Result<VerificationResult> {
+        let now = self.now();
+
+        if !self.verifier.verify_payload(envelope)? {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some("signature verification failed".to_string()),
+            });
+        }
+
+        let payload = &envelope.payload;
+        if payload.schema != PAYLOAD_SCHEMA {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some(format!("unsupported schema: {}", payload.schema)),
+            });
+        }
+        if now > payload.expires_at + self.max_clock_skew_ms {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some("payload expired".to_string()),
+            });
+        }
+        if now > payload.challenge.expires_at + self.max_clock_skew_ms {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some("challenge expired".to_string()),
+            });
+        }
+        if payload.result.decision != PresenceDecision::Accepted {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some("decision is not accepted".to_string()),
+            });
+        }
+
+        Ok(VerificationResult {
+            valid: true,
+            reason: None,
+        })
+    }
+}
+
+/// Server-side TOTP token validator with clock injection support.
+pub struct TotpVerifier {
+    secret: Vec<u8>,
+    digits: u32,
+    step_seconds: u64,
+    window: i64,
+    now_ms: Option<u64>,
+}
+
+impl TotpVerifier {
+    pub fn new(secret: Vec<u8>) -> Self {
+        Self {
+            secret,
+            digits: 6,
+            step_seconds: 30,
+            window: 1,
+            now_ms: None,
+        }
+    }
+
+    pub fn digits(mut self, value: u32) -> Self {
+        self.digits = value;
+        self
+    }
+
+    pub fn step_seconds(mut self, value: u64) -> Self {
+        self.step_seconds = value;
+        self
+    }
+
+    pub fn window(mut self, value: i64) -> Self {
+        self.window = value;
+        self
+    }
+
+    pub fn now_ms(mut self, value: u64) -> Self {
+        self.now_ms = Some(value);
+        self
+    }
+
+    fn now(&self) -> u64 {
+        self.now_ms.unwrap_or_else(system_time_ms)
+    }
+
+    /// Verify a TOTP token against the configured secret.
+    pub fn verify(&self, token: &str) -> TotpVerification {
+        verify_totp(
+            token,
+            &self.secret,
+            self.digits,
+            self.step_seconds,
+            self.now() / 1000,
+            self.window,
+            TotpAlgorithm::Sha1,
+        )
+    }
+}
