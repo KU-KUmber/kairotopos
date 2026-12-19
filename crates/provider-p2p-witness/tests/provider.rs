@@ -54,7 +54,7 @@ fn config(trusted: &[&SigningKey], threshold_k: usize) -> P2pWitnessProviderConf
     }
 }
 
-fn provider(
+fn build_provider(
     source: Arc<MockSource>,
     config: P2pWitnessProviderConfig,
     now_ms: u64,
@@ -360,7 +360,7 @@ fn zero_threshold_and_invalid_confidence_are_sanitized_at_construction() {
 
     // A zero threshold must not let an empty peer list pass.
     let source = Arc::new(MockSource::new(Vec::new()));
-    let evidence = provider(source, unsafe_config.clone(), NOW_MS)
+    let evidence = build_provider(source, unsafe_config.clone(), NOW_MS)
         .verify(&challenge())
         .unwrap();
     assert_eq!(evidence.confidence, 0.0);
@@ -375,7 +375,7 @@ fn zero_threshold_and_invalid_confidence_are_sanitized_at_construction() {
         &key,
         NOW_MS,
     )]));
-    let evidence = provider(source, unsafe_config, NOW_MS)
+    let evidence = build_provider(source, unsafe_config, NOW_MS)
         .verify(&challenge())
         .unwrap();
     assert!(evidence.confidence.is_finite());
@@ -395,7 +395,7 @@ fn provider_id_and_evidence_metadata() {
         &key,
         NOW_MS,
     )]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     assert_eq!(provider.id(), "p2p-witness");
     assert_eq!(
         provider.check_availability(),
@@ -425,7 +425,7 @@ fn accepts_valid_mutual_signature() {
         &key,
         NOW_MS,
     )]));
-    let provider = provider(source.clone(), config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source.clone(), config(&[&key], 1), NOW_MS);
     let challenge = challenge();
     let evidence = provider.verify(&challenge).unwrap();
 
@@ -461,7 +461,7 @@ fn empty_trust_list_rejects_even_a_valid_signature() {
         &key,
         NOW_MS,
     )]));
-    let provider = provider(source, P2pWitnessProviderConfig::default(), NOW_MS);
+    let provider = build_provider(source, P2pWitnessProviderConfig::default(), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -504,7 +504,7 @@ fn rejects_proof_from_unenrolled_key() {
         &rogue,
         NOW_MS,
     )]));
-    let provider = provider(source, config(&[&trusted], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&trusted], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -525,7 +525,7 @@ fn rejects_signature_made_for_wrong_nonce() {
         "a-completely-different-nonce",
     );
     let source = Arc::new(MockSource::new(vec![peer]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -545,7 +545,7 @@ fn rejects_stale_proof() {
         &key,
         stale_t_ms,
     )]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -565,7 +565,7 @@ fn accepts_proof_at_exact_freshness_boundary() {
         &key,
         boundary_t_ms,
     )]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, BASE_CONFIDENCE);
@@ -586,7 +586,7 @@ fn rejects_far_future_proof_but_tolerates_small_clock_skew() {
         &key,
         too_far,
     )]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
     assert_eq!(evidence.confidence, 0.0);
     assert_eq!(count(&evidence, "valid_proofs"), 0);
@@ -601,7 +601,7 @@ fn rejects_far_future_proof_but_tolerates_small_clock_skew() {
         &key,
         within_skew,
     )]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
     assert_eq!(evidence.confidence, BASE_CONFIDENCE);
     assert_eq!(count(&evidence, "valid_proofs"), 1);
@@ -618,7 +618,7 @@ fn tampered_timestamp_invalidates_signature() {
     proof.t_ms = NOW_MS;
 
     let source = Arc::new(MockSource::new(vec![Peer::fixed("peer-a", proof)]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -637,7 +637,7 @@ fn tampered_device_id_invalidates_signature() {
     proof.witness_device_id = "witness-b".to_string();
 
     let source = Arc::new(MockSource::new(vec![Peer::fixed("peer-a", proof)]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -654,7 +654,7 @@ fn rejects_empty_or_whitespace_device_id_even_with_valid_signature() {
     for blank in ["", "   "] {
         let proof = sign_proof(blank, &key, &challenge.nonce, NOW_MS);
         let source = Arc::new(MockSource::new(vec![Peer::fixed("peer-a", proof)]));
-        let provider = provider(source, config(&[&key], 1), NOW_MS);
+        let provider = build_provider(source, config(&[&key], 1), NOW_MS);
         let evidence = provider.verify(&challenge).unwrap();
 
         assert_eq!(evidence.confidence, 0.0, "device id {blank:?}");
@@ -708,7 +708,7 @@ fn k_of_n_quorum_accepted() {
         })
         .collect();
     let source = Arc::new(MockSource::new(peers));
-    let provider = provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
+    let provider = build_provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, BASE_CONFIDENCE);
@@ -732,7 +732,7 @@ fn k_of_n_accepts_exactly_k_valid_witnesses() {
         Peer::sign("peer-1", "witness-1", &keys[1], NOW_MS),
     ];
     let source = Arc::new(MockSource::new(peers));
-    let provider = provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
+    let provider = build_provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, BASE_CONFIDENCE);
@@ -749,7 +749,7 @@ fn insufficient_witnesses_rejected() {
         &keys[0],
         NOW_MS,
     )]));
-    let provider = provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
+    let provider = build_provider(source, config(&[&keys[0], &keys[1], &keys[2]], 2), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -769,7 +769,7 @@ fn quorum_counts_only_valid_trusted_proofs() {
         Peer::malformed("peer-malformed"),
         Peer::failing("peer-offline"),
     ]));
-    let provider = provider(
+    let provider = build_provider(
         source,
         config(&[&trusted[0], &trusted[1], &trusted[2]], 2),
         NOW_MS,
@@ -799,7 +799,7 @@ fn duplicate_witness_key_counts_once() {
         Peer::sign("peer-a", "witness-a", &keys[0], NOW_MS),
         Peer::sign("peer-b", "witness-b", &keys[0], NOW_MS),
     ]));
-    let provider = provider(source, config(&[&keys[0], &keys[1]], 2), NOW_MS);
+    let provider = build_provider(source, config(&[&keys[0], &keys[1]], 2), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -816,7 +816,7 @@ fn duplicate_witness_key_counts_once() {
 fn malformed_proof_bytes_are_rejected_not_error() {
     let key = signing_key(1);
     let source = Arc::new(MockSource::new(vec![Peer::malformed("peer-a")]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, 0.0);
@@ -833,7 +833,7 @@ fn unreachable_peer_does_not_erase_valid_witness() {
         Peer::failing("peer-offline"),
         Peer::sign("peer-a", "witness-a", &key, NOW_MS),
     ]));
-    let provider = provider(source, config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source, config(&[&key], 1), NOW_MS);
     let evidence = provider.verify(&challenge()).unwrap();
 
     assert_eq!(evidence.confidence, BASE_CONFIDENCE);
@@ -846,7 +846,7 @@ fn unreachable_peer_does_not_erase_valid_witness() {
 fn discovery_failure_is_propagated_as_error() {
     let source =
         Arc::new(MockSource::new(Vec::new()).with_discover_error("witness radio unavailable"));
-    let provider = provider(source, P2pWitnessProviderConfig::default(), NOW_MS);
+    let provider = build_provider(source, P2pWitnessProviderConfig::default(), NOW_MS);
     let error = provider.verify(&challenge()).unwrap_err();
     assert!(
         matches!(
@@ -867,7 +867,7 @@ fn empty_nonce_is_rejected_without_contacting_peers() {
         &key,
         NOW_MS,
     )]));
-    let provider = provider(source.clone(), config(&[&key], 1), NOW_MS);
+    let provider = build_provider(source.clone(), config(&[&key], 1), NOW_MS);
     let mut challenge = challenge();
     challenge.nonce = String::new();
 

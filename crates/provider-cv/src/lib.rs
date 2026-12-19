@@ -445,7 +445,6 @@ impl CvPresenceProvider {
 
     /// Build a fail-closed rejection: confidence `0.0`, `raw["reason"]` set, and
     /// optional anti-spoof signals. Never returns `Err`.
-    #[allow(clippy::too_many_arguments)]
     fn rejected(
         &self,
         challenge: &PresenceChallenge,
@@ -499,13 +498,7 @@ impl PresenceProvider for CvPresenceProvider {
         //    cannot match anything; an empty, mis-sized, or non-finite probe
         //    embedding is not comparable and must not be coerced into a match.
         if self.config.reference_embedding.is_empty() {
-            return Ok(self.rejected(
-                challenge,
-                now_ms,
-                raw,
-                REASON_REFERENCE_UNCONFIGURED,
-                None,
-            ));
+            return Ok(self.rejected(challenge, now_ms, raw, REASON_REFERENCE_UNCONFIGURED, None));
         }
         if face.embedding.is_empty() {
             return Ok(self.rejected(challenge, now_ms, raw, REASON_EMPTY_EMBEDDING, None));
@@ -520,22 +513,10 @@ impl PresenceProvider for CvPresenceProvider {
             ));
         }
         if face.embedding.iter().any(|v| !v.is_finite()) {
-            return Ok(self.rejected(
-                challenge,
-                now_ms,
-                raw,
-                REASON_NON_FINITE_EMBEDDING,
-                None,
-            ));
+            return Ok(self.rejected(challenge, now_ms, raw, REASON_NON_FINITE_EMBEDDING, None));
         }
         if !face.liveness_score.is_finite() {
-            return Ok(self.rejected(
-                challenge,
-                now_ms,
-                raw,
-                REASON_NON_FINITE_LIVENESS,
-                None,
-            ));
+            return Ok(self.rejected(challenge, now_ms, raw, REASON_NON_FINITE_LIVENESS, None));
         }
 
         // 2. Liveness / PAD gate. A printed photo, a screen replay, or a mask
@@ -574,22 +555,13 @@ impl PresenceProvider for CvPresenceProvider {
                 None,
             ));
         };
-        raw.insert(
-            "cosine_similarity".to_string(),
-            Value::from(similarity),
-        );
+        raw.insert("cosine_similarity".to_string(), Value::from(similarity));
         raw.insert(
             "min_cosine_similarity".to_string(),
             Value::from(self.config.min_cosine_similarity),
         );
         if similarity < self.config.min_cosine_similarity {
-            return Ok(self.rejected(
-                challenge,
-                now_ms,
-                raw,
-                REASON_COSINE_BELOW_THRESHOLD,
-                None,
-            ));
+            return Ok(self.rejected(challenge, now_ms, raw, REASON_COSINE_BELOW_THRESHOLD, None));
         }
 
         // 4. Optional VPS geofence: enabled as soon as either VPS field is set.
@@ -603,25 +575,10 @@ impl PresenceProvider for CvPresenceProvider {
             let (Some(allowed), Some(radius)) =
                 (self.config.allowed_position, self.config.position_radius_m)
             else {
-                return Ok(self.rejected(
-                    challenge,
-                    now_ms,
-                    raw,
-                    REASON_VPS_MISCONFIGURED,
-                    None,
-                ));
+                return Ok(self.rejected(challenge, now_ms, raw, REASON_VPS_MISCONFIGURED, None));
             };
-            if !position_is_finite(allowed)
-                || !radius.is_finite()
-                || radius <= 0.0
-            {
-                return Ok(self.rejected(
-                    challenge,
-                    now_ms,
-                    raw,
-                    REASON_VPS_MISCONFIGURED,
-                    None,
-                ));
+            if !position_is_finite(allowed) || !radius.is_finite() || radius <= 0.0 {
+                return Ok(self.rejected(challenge, now_ms, raw, REASON_VPS_MISCONFIGURED, None));
             }
 
             let map_id = map_id_for(challenge);

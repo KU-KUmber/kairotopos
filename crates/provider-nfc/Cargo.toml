@@ -1,6 +1,6 @@
 [package]
 name = "kairotopos-provider-nfc"
-description = "Kairotopos provider-nfc"
+description = "Near-field NFC presence provider with NDEF nonce binding and NTAG 424 DNA counter anti-replay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,6 @@ rust-version.workspace = true
 
 [dependencies]
 kairotopos-core.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+serde_json.workspace = true

@@ -467,7 +467,10 @@ dependencies = [
 name = "kairotopos-provider-nfc"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "kairotopos-core",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

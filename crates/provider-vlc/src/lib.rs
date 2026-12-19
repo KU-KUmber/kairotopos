@@ -451,16 +451,24 @@ fn decode_frames_from_samples(
 ) -> Vec<DecodedFrame> {
     let mut frames = Vec::new();
     if let Some(bits) = demodulate_ook_samples(samples, frame_rate_hz, symbol_rate_hz) {
-        frames.extend(decode_payloads(&bits).into_iter().map(|payload| DecodedFrame {
-            modulation: Modulation::Ook,
-            payload,
-        }));
+        frames.extend(
+            decode_payloads(&bits)
+                .into_iter()
+                .map(|payload| DecodedFrame {
+                    modulation: Modulation::Ook,
+                    payload,
+                }),
+        );
     }
     if let Some(bits) = demodulate_manchester_samples(samples, frame_rate_hz, symbol_rate_hz) {
-        frames.extend(decode_payloads(&bits).into_iter().map(|payload| DecodedFrame {
-            modulation: Modulation::Manchester,
-            payload,
-        }));
+        frames.extend(
+            decode_payloads(&bits)
+                .into_iter()
+                .map(|payload| DecodedFrame {
+                    modulation: Modulation::Manchester,
+                    payload,
+                }),
+        );
     }
     frames
 }
@@ -499,8 +507,8 @@ fn demodulate_manchester_samples(
     if u64::from(frame_rate_hz) < MANCHESTER_MIN_FRAMES_PER_BIT * u64::from(symbol_rate_hz) {
         return None;
     }
-    let half_symbols = (samples.len() as u64 * 2 * u64::from(symbol_rate_hz)
-        / u64::from(frame_rate_hz)) as usize;
+    let half_symbols =
+        (samples.len() as u64 * 2 * u64::from(symbol_rate_hz) / u64::from(frame_rate_hz)) as usize;
     let bit_count = half_symbols / 2;
     let mut bits = Vec::with_capacity(bit_count);
     for bit in 0..bit_count {
