@@ -22,7 +22,15 @@ pub enum TotpAlgorithm {
 pub enum Error {
     #[error("invalid base32 input: {0}")]
     Base32(String),
+    #[error("invalid TOTP step duration {0}: must be greater than zero")]
+    InvalidStepSeconds(u64),
+    #[error("invalid TOTP digit count {0}: must be between 1 and 9")]
+    InvalidDigits(u32),
 }
+
+/// Largest digit count accepted by [`generate_totp`]: `10u32.pow(digits)` must
+/// not overflow a `u32`, and the padded decimal output must stay bounded.
+const MAX_DIGITS: u32 = 9;
 
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -72,16 +80,27 @@ pub fn base32_decode(input: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// Generate a TOTP token (RFC 6238) for the given shared secret.
+///
+/// Returns an error instead of panicking when `step_seconds` is zero (which
+/// would divide by zero) or `digits` is outside `1..=9` (which would overflow
+/// `10u32.pow(digits)` and, for a huge `digits`, trigger unbounded allocation
+/// in the padded decimal formatting).
 pub fn generate_totp(
     secret: &[u8],
     digits: u32,
     step_seconds: u64,
     time: u64,
     algorithm: TotpAlgorithm,
-) -> String {
+) -> Result<String, Error> {
+    if step_seconds == 0 {
+        return Err(Error::InvalidStepSeconds(step_seconds));
+    }
+    if digits == 0 || digits > MAX_DIGITS {
+        return Err(Error::InvalidDigits(digits));
+    }
     let counter = time / step_seconds;
     let digest = hmac_digest(algorithm, secret, &counter.to_be_bytes());
-    dynamic_truncate(&digest, digits)
+    Ok(dynamic_truncate(&digest, digits))
 }
 
 /// Result of a TOTP verification.
@@ -101,18 +120,18 @@ pub fn verify_totp(
     time: u64,
     window: i64,
     algorithm: TotpAlgorithm,
-) -> TotpVerification {
+) -> Result<TotpVerification, Error> {
     for delta in -window..=window {
         let adjusted = (time as i64 + delta * step_seconds as i64).max(0) as u64;
-        let candidate = generate_totp(secret, digits, step_seconds, adjusted, algorithm);
+        let candidate = generate_totp(secret, digits, step_seconds, adjusted, algorithm)?;
         if constant_time_eq(token.as_bytes(), candidate.as_bytes()) {
-            return TotpVerification { valid: true, delta };
+            return Ok(TotpVerification { valid: true, delta });
         }
     }
-    TotpVerification {
+    Ok(TotpVerification {
         valid: false,
         delta: 0,
-    }
+    })
 }
 
 fn hmac_digest(algorithm: TotpAlgorithm, key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -136,6 +155,9 @@ fn hmac_digest(algorithm: TotpAlgorithm, key: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// RFC 4226 dynamic truncation of an HMAC digest to `digits` decimal digits.
+///
+/// `digits` is validated by [`generate_totp`] before this is reached, so the
+/// `10u32.pow(digits)` and width computation here cannot overflow.
 fn dynamic_truncate(digest: &[u8], digits: u32) -> String {
     let offset = (digest[digest.len() - 1] & 0x0f) as usize;
     let binary = ((digest[offset] as u32 & 0x7f) << 24)

@@ -89,3 +89,38 @@ fn rejects_a_rejected_decision() {
     assert!(!result.valid);
     assert_eq!(result.reason.as_deref(), Some("decision is not accepted"));
 }
+
+#[test]
+fn rejects_a_payload_with_an_unsupported_algorithm() {
+    let signer = Ed25519Signer::generate(None);
+    let mut envelope = signer.sign_payload(&accepted_payload()).unwrap();
+    envelope.algorithm = "EdDSA".to_string();
+    let verifier = PresencePayloadVerifier::new(&signer.public_key_bytes())
+        .unwrap()
+        .now_ms(1000);
+
+    let result = verifier.verify(&envelope).unwrap();
+    assert!(!result.valid);
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("unsupported algorithm: EdDSA")
+    );
+}
+
+#[test]
+fn rejects_a_payload_with_a_structurally_invalid_challenge() {
+    let signer = Ed25519Signer::generate(None);
+    let mut payload = accepted_payload();
+    payload.challenge.nonce = "short".to_string();
+    let envelope = signer.sign_payload(&payload).unwrap();
+    let verifier = PresencePayloadVerifier::new(&signer.public_key_bytes())
+        .unwrap()
+        .now_ms(1000);
+
+    let result = verifier.verify(&envelope).unwrap();
+    assert!(!result.valid);
+    assert!(result
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("invalid challenge")));
+}

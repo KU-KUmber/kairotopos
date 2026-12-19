@@ -4,8 +4,8 @@
 //! of a [`SignedPresencePayload`] produced by the client SDK, and validates
 //! TOTP tokens against a shared secret.
 
-use kairotopos_core::challenge::system_time_ms;
-use kairotopos_core::signer::Ed25519Verifier;
+use kairotopos_core::challenge::{system_time_ms, validate_challenge};
+use kairotopos_core::signer::{Ed25519Verifier, ED25519_ALGORITHM};
 use kairotopos_core::types::{PresenceDecision, SignedPresencePayload, PAYLOAD_SCHEMA};
 use kairotopos_core::Result;
 use kairotopos_totp::{verify_totp, TotpAlgorithm, TotpVerification};
@@ -46,13 +46,27 @@ impl PresencePayloadVerifier {
         self
     }
 
-    fn now(&self) -> u64 {
-        self.now_ms.unwrap_or_else(system_time_ms)
+    fn now(&self) -> Result<u64> {
+        match self.now_ms {
+            Some(ms) => Ok(ms),
+            None => system_time_ms(),
+        }
     }
 
-    /// Verify, in order: signature, schema, payload/challenge freshness, decision.
+    /// Verify, in order: algorithm, signature, schema, challenge structure,
+    /// payload/challenge freshness, decision.
+    ///
+    /// Any `Err` returned from this method MUST be treated by the caller as a
+    /// rejection, exactly like a `VerificationResult { valid: false, .. }`.
     pub fn verify(&self, envelope: &SignedPresencePayload) -> Result<VerificationResult> {
-        let now = self.now();
+        let now = self.now()?;
+
+        if envelope.algorithm != ED25519_ALGORITHM {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some(format!("unsupported algorithm: {}", envelope.algorithm)),
+            });
+        }
 
         if !self.verifier.verify_payload(envelope)? {
             return Ok(VerificationResult {
@@ -68,13 +82,26 @@ impl PresencePayloadVerifier {
                 reason: Some(format!("unsupported schema: {}", payload.schema)),
             });
         }
-        if now > payload.expires_at + self.max_clock_skew_ms {
+
+        if let Err(e) = validate_challenge(&payload.challenge, now) {
+            return Ok(VerificationResult {
+                valid: false,
+                reason: Some(format!("invalid challenge: {e}")),
+            });
+        }
+
+        if now > payload.expires_at.saturating_add(self.max_clock_skew_ms) {
             return Ok(VerificationResult {
                 valid: false,
                 reason: Some("payload expired".to_string()),
             });
         }
-        if now > payload.challenge.expires_at + self.max_clock_skew_ms {
+        if now
+            > payload
+                .challenge
+                .expires_at
+                .saturating_add(self.max_clock_skew_ms)
+        {
             return Ok(VerificationResult {
                 valid: false,
                 reason: Some("challenge expired".to_string()),
@@ -134,20 +161,24 @@ impl TotpVerifier {
         self
     }
 
-    fn now(&self) -> u64 {
-        self.now_ms.unwrap_or_else(system_time_ms)
+    fn now(&self) -> Result<u64> {
+        match self.now_ms {
+            Some(ms) => Ok(ms),
+            None => system_time_ms(),
+        }
     }
 
     /// Verify a TOTP token against the configured secret.
-    pub fn verify(&self, token: &str) -> TotpVerification {
+    pub fn verify(&self, token: &str) -> Result<TotpVerification> {
         verify_totp(
             token,
             &self.secret,
             self.digits,
             self.step_seconds,
-            self.now() / 1000,
+            self.now()? / 1000,
             self.window,
             TotpAlgorithm::Sha1,
         )
+        .map_err(|e| kairotopos_core::Error::Totp(e.to_string()))
     }
 }

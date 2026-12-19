@@ -102,3 +102,56 @@ fn min_contributors_forces_insufficient() {
     let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.0)]), false);
     assert_eq!(result.decision, PresenceDecision::Insufficient);
 }
+
+#[test]
+fn provider_weight_is_applied_to_the_returned_confidence() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::Provider(kairotopos_core::policy::ProviderRule {
+        provider_id: "a".to_string(),
+        weight: Some(0.5),
+    }));
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0)]), false);
+    assert!((result.confidence - 0.5).abs() < 1e-9);
+    assert_eq!(result.decision, PresenceDecision::Accepted);
+}
+
+#[test]
+fn nan_threshold_fails_closed() {
+    let engine = PolicyEngine::new();
+    let mut policy = policy(Rule::provider("a"));
+    policy.threshold = Some(f64::NAN);
+    // A NaN threshold must not accept; `confidence >= NaN` is always false.
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0)]), false);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
+}
+
+#[test]
+fn threshold_is_clamped_to_the_unit_interval() {
+    let engine = PolicyEngine::new();
+    let mut high = policy(Rule::provider("a"));
+    high.threshold = Some(1.5);
+    assert_eq!(
+        engine.evaluate(&high, &map(&[("a", 1.0)]), false).threshold,
+        1.0
+    );
+
+    let mut low = policy(Rule::provider("a"));
+    low.threshold = Some(-0.5);
+    assert_eq!(
+        engine.evaluate(&low, &map(&[("a", 0.0)]), false).threshold,
+        0.0
+    );
+}
+
+#[test]
+fn weighted_node_rejects_non_finite_weights() {
+    let engine = PolicyEngine::new();
+    let policy = policy(Rule::Weighted(vec![
+        kairotopos_core::policy::WeightedEntry {
+            rule: Rule::provider("a"),
+            weight: Some(f64::NAN),
+        },
+    ]));
+    let result = engine.evaluate(&policy, &map(&[("a", 1.0)]), false);
+    assert_eq!(result.confidence, 0.0);
+}

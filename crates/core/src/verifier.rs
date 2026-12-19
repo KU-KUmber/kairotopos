@@ -42,12 +42,22 @@ impl PresenceVerifier {
 
         let referenced = collect_provider_ids(&policy.rule);
         let mut evidence = HashMap::new();
+        let mut errors: HashMap<ProviderId, String> = HashMap::new();
         let mut substitutions: HashMap<ProviderId, ProviderId> = HashMap::new();
         let mut used: Vec<ProviderId> = Vec::new();
         let mut degraded = false;
 
         for provider_id in referenced {
             let Some(chosen) = select_provider(&self.registry, policy, &used, &provider_id) else {
+                // The referenced provider could not be satisfied (missing or
+                // unavailable with no usable fallback): mark the run degraded.
+                degraded = true;
+                errors.insert(
+                    provider_id.clone(),
+                    format!(
+                        "provider '{provider_id}' is unavailable and no fallback could be selected"
+                    ),
+                );
                 continue;
             };
             if chosen != provider_id {
@@ -55,8 +65,13 @@ impl PresenceVerifier {
                 degraded = true;
             }
             used.push(chosen.clone());
-            if let Ok(collected) = run_provider(&self.registry, &chosen, challenge) {
-                evidence.insert(chosen, collected);
+            match run_provider(&self.registry, &chosen, challenge) {
+                Ok(collected) => {
+                    evidence.insert(chosen, collected);
+                }
+                Err(e) => {
+                    errors.insert(chosen, e.to_string());
+                }
             }
         }
 
@@ -69,7 +84,9 @@ impl PresenceVerifier {
             policy.clone()
         };
 
-        let result = self.engine.evaluate(&effective_policy, &evidence, degraded);
+        let result =
+            self.engine
+                .evaluate_with_errors(&effective_policy, &evidence, &errors, degraded);
 
         let ttl_ms = attestation_ttl_ms.unwrap_or(DEFAULT_ATTESTATION_TTL_MS);
         Ok(PresencePayload {
@@ -77,7 +94,7 @@ impl PresenceVerifier {
             challenge: challenge.clone(),
             result,
             issued_at: now_ms,
-            expires_at: challenge.expires_at.min(now_ms + ttl_ms),
+            expires_at: challenge.expires_at.min(now_ms.saturating_add(ttl_ms)),
         })
     }
 }

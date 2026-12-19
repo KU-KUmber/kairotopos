@@ -84,20 +84,24 @@ impl QrPresenceProvider {
         self
     }
 
-    fn now(&self) -> u64 {
-        self.now_ms.unwrap_or_else(system_time_ms)
+    fn now(&self) -> Result<u64> {
+        match self.now_ms {
+            Some(ms) => Ok(ms),
+            None => system_time_ms(),
+        }
     }
 
     /// Generate the QR payload that must be displayed to the prover.
     pub fn create_challenge_payload(&self, challenge: &PresenceChallenge) -> Result<String> {
-        let timestamp_ms = self.now();
+        let timestamp_ms = self.now()?;
         let token = generate_totp(
             &self.secret,
             self.digits,
             self.step_seconds,
             timestamp_ms / 1000,
             TotpAlgorithm::Sha1,
-        );
+        )
+        .map_err(|e| kairotopos_core::Error::Totp(e.to_string()))?;
         let payload = QrChallengePayload {
             v: 1,
             challenge_id: challenge.id.clone(),
@@ -145,7 +149,7 @@ impl PresenceProvider for QrPresenceProvider {
     }
 
     fn verify(&self, challenge: &PresenceChallenge) -> Result<PresenceEvidence> {
-        let collected_at = self.now();
+        let collected_at = self.now()?;
 
         let Some(scanned) = challenge
             .metadata
@@ -172,7 +176,21 @@ impl PresenceProvider for QrPresenceProvider {
             ));
         }
 
-        let scan_age_ms = (collected_at as i64 - parsed.issued_at as i64).abs();
+        // Reject a QR whose `issued_at` is in the future. The age check must be
+        // one-directional: `(collected_at - issued_at).abs()` would fold a
+        // future-issued payload into the allowed window and accept it.
+        if parsed.issued_at > collected_at {
+            return Ok(self.reject(
+                challenge,
+                collected_at,
+                AntiSpoofSignals {
+                    replay_detected: Some(true),
+                    ..AntiSpoofSignals::default()
+                },
+            ));
+        }
+
+        let scan_age_ms = (collected_at - parsed.issued_at) as i64;
         if scan_age_ms > MAX_SCAN_AGE_MS {
             return Ok(self.reject(
                 challenge,
@@ -192,7 +210,8 @@ impl PresenceProvider for QrPresenceProvider {
             collected_at / 1000,
             self.window,
             TotpAlgorithm::Sha1,
-        );
+        )
+        .map_err(|e| kairotopos_core::Error::Totp(e.to_string()))?;
 
         if !totp_result.valid {
             return Ok(self.reject(

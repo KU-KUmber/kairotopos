@@ -1,6 +1,6 @@
 //! Ed25519 signing and verification of presence payloads.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 
 use crate::error::{Error, Result};
@@ -77,7 +77,7 @@ impl Ed25519Verifier {
             .map_err(|e| Error::Verification(e.to_string()))?;
         Ok(self
             .verifying_key
-            .verify(message.as_bytes(), &signature)
+            .verify_strict(message.as_bytes(), &signature)
             .is_ok())
     }
 }

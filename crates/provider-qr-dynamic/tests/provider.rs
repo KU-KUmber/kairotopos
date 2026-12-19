@@ -73,3 +73,22 @@ fn returns_zero_confidence_when_nothing_was_scanned() {
     let evidence = provider.verify(&challenge).unwrap();
     assert_eq!(evidence.confidence, 0.0);
 }
+
+#[test]
+fn rejects_a_future_issued_payload() {
+    let secret = base32_decode(SECRET).unwrap();
+    let provider = QrPresenceProvider::new(secret).now_ms(1_000_000);
+    let mut challenge = ChallengeBuilder::new().now_ms(1_000_000).build().unwrap();
+
+    let qr_payload = provider.create_challenge_payload(&challenge).unwrap();
+    let mut parsed: BTreeMap<String, Value> =
+        serde_json::from_str(&qr_payload).expect("valid JSON");
+    // Push `issued_at` 30 s into the future: still inside the old 60 s
+    // `.abs()` window, but it must be rejected as a pre-issued replay.
+    parsed.insert("issued_at".to_string(), Value::Number(1_030_000u64.into()));
+    with_scanned(&mut challenge, &serde_json::to_string(&parsed).unwrap());
+
+    let evidence = provider.verify(&challenge).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
+}

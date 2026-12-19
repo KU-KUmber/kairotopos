@@ -15,6 +15,10 @@ pub enum Error {
     InvalidConfidence(f64),
     #[error("serialization error: {0}")]
     Serialization(String),
+    #[error("system clock error: {0}")]
+    Clock(String),
+    #[error("totp error: {0}")]
+    Totp(String),
 }
 
 /// Convenience result alias.

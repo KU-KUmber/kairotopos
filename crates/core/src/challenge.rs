@@ -58,14 +58,20 @@ impl ChallengeBuilder {
     }
 
     pub fn build(self) -> Result<PresenceChallenge> {
-        let now_ms = self.now_ms.unwrap_or_else(system_time_ms);
+        let now_ms = match self.now_ms {
+            Some(ms) => ms,
+            None => system_time_ms()?,
+        };
         let ttl_ms = self.ttl_ms.unwrap_or(DEFAULT_CHALLENGE_TTL_MS);
         let issued_at = now_ms;
+        let expires_at = issued_at.checked_add(ttl_ms).ok_or_else(|| {
+            Error::InvalidChallenge("challenge TTL overflows the timestamp".to_string())
+        })?;
         Ok(PresenceChallenge {
             id: create_challenge_id(),
             nonce: random_nonce(16),
             issued_at,
-            expires_at: issued_at + ttl_ms,
+            expires_at,
             audience: self.audience,
             geo: self.geo,
             metadata: self.metadata,
@@ -90,7 +96,7 @@ pub fn validate_challenge(challenge: &PresenceChallenge, now_ms: TimestampMs) ->
             "challenge expires before it is issued".to_string(),
         ));
     }
-    if now_ms + ALLOWED_CLOCK_SKEW_MS < challenge.issued_at {
+    if now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) < challenge.issued_at {
         return Err(Error::InvalidChallenge(
             "challenge was issued in the future".to_string(),
         ));
@@ -102,9 +108,12 @@ pub fn validate_challenge(challenge: &PresenceChallenge, now_ms: TimestampMs) ->
 }
 
 /// Current system time in milliseconds since the Unix epoch.
-pub fn system_time_ms() -> u64 {
+///
+/// Fails closed: a clock that predates the epoch returns an error rather than a
+/// sentinel `0`, which would silently disable server-side expiry checks.
+pub fn system_time_ms() -> Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_err(|e| Error::Clock(format!("system clock is before the Unix epoch: {e}")))
 }

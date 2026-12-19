@@ -34,6 +34,15 @@ pub struct Challenge {
     pub audience: Option<String>,
 }
 
+/// Error thrown across the Swift/Kotlin boundary instead of panicking.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("invalid base32 secret: {0}")]
+    InvalidSecret(String),
+    #[error("invalid TOTP parameters: {0}")]
+    InvalidTotp(String),
+}
+
 /// Build a fresh, single-use presence challenge.
 #[uniffi::export]
 pub fn new_challenge() -> Challenge {
@@ -51,9 +60,11 @@ pub fn new_challenge() -> Challenge {
 
 /// Generate a TOTP token (RFC 6238, HMAC-SHA1, 30 s step) from a base32 secret.
 #[uniffi::export]
-pub fn totp(secret_base32: String, time_seconds: u64, digits: u32) -> String {
-    let secret = base32_decode(&secret_base32).expect("valid base32 secret");
+pub fn totp(secret_base32: String, time_seconds: u64, digits: u32) -> Result<String, FfiError> {
+    let secret =
+        base32_decode(&secret_base32).map_err(|e| FfiError::InvalidSecret(e.to_string()))?;
     generate_totp(&secret, digits, 30, time_seconds, TotpAlgorithm::Sha1)
+        .map_err(|e| FfiError::InvalidTotp(e.to_string()))
 }
 
 /// Verify a TOTP token within `window` time-steps.
@@ -64,9 +75,10 @@ pub fn check_totp(
     time_seconds: u64,
     digits: u32,
     window: u32,
-) -> bool {
-    let secret = base32_decode(&secret_base32).expect("valid base32 secret");
-    verify_totp(
+) -> Result<bool, FfiError> {
+    let secret =
+        base32_decode(&secret_base32).map_err(|e| FfiError::InvalidSecret(e.to_string()))?;
+    let verification = verify_totp(
         &token,
         &secret,
         digits,
@@ -75,5 +87,40 @@ pub fn check_totp(
         window as i64,
         TotpAlgorithm::Sha1,
     )
-    .valid
+    .map_err(|e| FfiError::InvalidTotp(e.to_string()))?;
+    Ok(verification.valid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_rejects_invalid_base32_without_panicking() {
+        assert!(totp("!!!not-base32!!!".to_string(), 1_000, 6).is_err());
+    }
+
+    #[test]
+    fn totp_rejects_out_of_range_digits_without_panicking() {
+        // "Hello!" in base32.
+        assert!(totp("JBSWY3DPEHPK3PXP".to_string(), 1_000, 10).is_err());
+    }
+
+    #[test]
+    fn check_totp_rejects_invalid_base32_without_panicking() {
+        assert!(check_totp(
+            "000000".to_string(),
+            "!!!not-base32!!!".to_string(),
+            1_000,
+            6,
+            1
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn totp_generates_a_token_for_valid_input() {
+        let token = totp("JBSWY3DPEHPK3PXP".to_string(), 59, 8).unwrap();
+        assert_eq!(token.len(), 8);
+    }
 }

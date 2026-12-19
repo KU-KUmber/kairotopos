@@ -86,9 +86,34 @@ impl PolicyEngine {
         evidence: &HashMap<ProviderId, PresenceEvidence>,
         degraded: bool,
     ) -> EvaluationResult {
+        self.evaluate_with_errors(policy, evidence, &HashMap::new(), degraded)
+    }
+
+    /// Like [`PolicyEngine::evaluate`], but substitutes concrete per-provider
+    /// error messages into a contribution's `skipped_reason` when a provider is
+    /// absent from `evidence`.
+    pub fn evaluate_with_errors(
+        &self,
+        policy: &Policy,
+        evidence: &HashMap<ProviderId, PresenceEvidence>,
+        errors: &HashMap<ProviderId, String>,
+        degraded: bool,
+    ) -> EvaluationResult {
         let mut contributions = Vec::new();
-        let confidence = clamp01(eval_rule(&policy.rule, evidence, 1.0, &mut contributions));
-        let threshold = policy.threshold.unwrap_or(DEFAULT_THRESHOLD);
+        let confidence = clamp01(eval_rule(
+            &policy.rule,
+            evidence,
+            errors,
+            1.0,
+            &mut contributions,
+        ));
+        // Clamp the threshold to [0, 1]; a NaN threshold intentionally stays NaN
+        // so the `confidence >= threshold` comparison below rejects (NaN compares
+        // false), which fails closed rather than accepting everything.
+        let threshold = policy
+            .threshold
+            .unwrap_or(DEFAULT_THRESHOLD)
+            .clamp(0.0, 1.0);
         let active = contributions
             .iter()
             .filter(|c| c.evidence.is_some() && c.confidence > 0.0)
@@ -124,6 +149,7 @@ impl PolicyEngine {
 fn eval_rule(
     rule: &Rule,
     evidence: &HashMap<ProviderId, PresenceEvidence>,
+    errors: &HashMap<ProviderId, String>,
     weight: f64,
     contributions: &mut Vec<Contribution>,
 ) -> f64 {
@@ -135,23 +161,28 @@ fn eval_rule(
             let local_weight = local.unwrap_or(1.0);
             match evidence.get(provider_id) {
                 Some(ev) => {
-                    let confidence = clamp01(ev.confidence);
+                    let evidence_confidence = clamp01(ev.confidence);
                     contributions.push(Contribution {
                         provider_id: provider_id.clone(),
                         weight: local_weight * weight,
-                        confidence,
+                        confidence: evidence_confidence,
                         evidence: Some(ev.clone()),
                         skipped_reason: None,
                     });
-                    confidence
+                    // Apply the provider's own weight to the score it returns.
+                    clamp01(evidence_confidence * local_weight)
                 }
                 None => {
+                    let skipped_reason = errors
+                        .get(provider_id)
+                        .cloned()
+                        .unwrap_or_else(|| "no evidence available".to_string());
                     contributions.push(Contribution {
                         provider_id: provider_id.clone(),
                         weight: local_weight * weight,
                         confidence: 0.0,
                         evidence: None,
-                        skipped_reason: Some("no evidence available".to_string()),
+                        skipped_reason: Some(skipped_reason),
                     });
                     0.0
                 }
@@ -160,7 +191,7 @@ fn eval_rule(
         Rule::All(rules) => {
             let scores: Vec<f64> = rules
                 .iter()
-                .map(|r| eval_rule(r, evidence, weight, contributions))
+                .map(|r| eval_rule(r, evidence, errors, weight, contributions))
                 .collect();
             if scores.is_empty() {
                 0.0
@@ -171,7 +202,7 @@ fn eval_rule(
         Rule::Any(rules) => {
             let scores: Vec<f64> = rules
                 .iter()
-                .map(|r| eval_rule(r, evidence, weight, contributions))
+                .map(|r| eval_rule(r, evidence, errors, weight, contributions))
                 .collect();
             if scores.is_empty() {
                 0.0
@@ -181,7 +212,7 @@ fn eval_rule(
         }
         Rule::Weighted(entries) => {
             let total: f64 = entries.iter().map(|e| e.weight.unwrap_or(1.0)).sum();
-            if total <= 0.0 {
+            if !total.is_finite() || total <= 0.0 {
                 return 0.0;
             }
             let mut weighted = 0.0;
@@ -190,15 +221,18 @@ fn eval_rule(
                 let score = eval_rule(
                     &entry.rule,
                     evidence,
+                    errors,
                     (entry_weight / total) * weight,
                     contributions,
                 );
                 weighted += entry_weight * score;
             }
-            weighted / total
+            // Clamp the intermediate weighted mean so a non-finite or negative
+            // weight cannot poison an enclosing `All`/`Any` node.
+            clamp01(weighted / total)
         }
         Rule::Threshold { threshold, rule } => {
-            let score = eval_rule(rule, evidence, weight, contributions);
+            let score = eval_rule(rule, evidence, errors, weight, contributions);
             if score >= *threshold {
                 score
             } else {

@@ -14,3 +14,4 @@ crate-type = ["lib", "cdylib", "staticlib"]
 kairotopos-core.workspace = true
 kairotopos-totp.workspace = true
 uniffi.workspace = true
+thiserror.workspace = true

@@ -159,5 +159,24 @@ fn skips_a_provider_that_errors() {
         .verify(&policy("broken"), &challenge, 2000, None)
         .unwrap();
     assert_eq!(payload.result.decision, PresenceDecision::Rejected);
-    assert!(payload.result.contributions[0].skipped_reason.is_some());
+    let reason = payload.result.contributions[0].skipped_reason.as_deref();
+    assert!(reason.is_some_and(|r| r.contains("sensor exploded")));
+}
+
+#[test]
+fn degrades_when_a_referenced_provider_has_no_fallback() {
+    let registry = ProviderRegistry::new();
+    let verifier = PresenceVerifier::new(registry);
+    let challenge = ChallengeBuilder::new().now_ms(1000).build().unwrap();
+
+    let payload = verifier
+        .verify(&policy("missing"), &challenge, 2000, None)
+        .unwrap();
+
+    assert!(payload.result.degraded);
+    assert_eq!(payload.result.decision, PresenceDecision::Rejected);
+    assert!(payload.result.contributions[0]
+        .skipped_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("missing")));
 }
