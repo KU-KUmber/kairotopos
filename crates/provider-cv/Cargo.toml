@@ -1,0 +1,13 @@
+[package]
+name = "kairotopos-provider-cv"
+description = "Computer-vision presence provider for Kairotopos: face-embedding match, liveness (PAD), and optional visual localization (VPS)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+serde_json.workspace = true

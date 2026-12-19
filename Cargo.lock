@@ -408,6 +408,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-provider-biometric"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
 name = "kairotopos-provider-ble"
 version = "0.1.0"
 dependencies = [
@@ -419,6 +426,14 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-cellular"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "serde_json",
+]
+
+[[package]]
+name = "kairotopos-provider-cv"
 version = "0.1.0"
 dependencies = [
  "kairotopos-core",
@@ -449,6 +464,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-provider-nfc"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
+name = "kairotopos-provider-p2p-witness"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "kairotopos-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kairotopos-provider-qr-dynamic"
 version = "0.1.0"
 dependencies = [
@@ -456,6 +488,37 @@ dependencies = [
  "kairotopos-totp",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kairotopos-provider-tee-attest"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "kairotopos-core",
+ "serde_json",
+]
+
+[[package]]
+name = "kairotopos-provider-ultrasonic"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
+name = "kairotopos-provider-uwb"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "serde_json",
+]
+
+[[package]]
+name = "kairotopos-provider-vlc"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "kairotopos-provider-tee-attest"
+description = "TEE attestation provider for Kairotopos: hardware-backed device integrity (Apple App Attest / Google Play Integrity) as an integrity factor, not a location sensor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+base64.workspace = true
+serde_json.workspace = true

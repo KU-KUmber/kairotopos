@@ -1,0 +1,13 @@
+[package]
+name = "kairotopos-provider-uwb"
+description = "UWB presence provider for Kairotopos: secure ToF ranging, direction-of-arrival sector checks and relay protection."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+serde_json.workspace = true
