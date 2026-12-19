@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@omni-presence/core": ["packages/core/src/index.ts"],
+      "@omni-presence/totp": ["packages/totp/src/index.ts"],
+      "@omni-presence/provider-qr": ["packages/provider-qr/src/index.ts"],
+      "@omni-presence/server-verifier": ["packages/server-verifier/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test"]
+}
