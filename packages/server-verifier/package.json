@@ -1,0 +1,32 @@
+{
+  "name": "@omni-presence/server-verifier",
+  "version": "0.1.0",
+  "description": "Server-side validation for the Omni Presence SDK: PresencePayload integrity, challenge freshness and TOTP tokens.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "dependencies": {
+    "@omni-presence/core": "workspace:*",
+    "@omni-presence/totp": "workspace:*"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2"
+  }
+}
