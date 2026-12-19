@@ -1,0 +1,13 @@
+[package]
+name = "kairotopos-provider-wifi"
+description = "Wi-Fi BSSID matching and RTT distance provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+kairotopos-geo.workspace = true
+serde_json.workspace = true

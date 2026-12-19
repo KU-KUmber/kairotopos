@@ -1,0 +1,11 @@
+[package]
+name = "kairotopos-provider-ambient"
+description = "Ambient environment cross-check provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true

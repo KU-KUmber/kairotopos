@@ -6,6 +6,13 @@ members = [
     "crates/totp",
     "crates/provider-qr-dynamic",
     "crates/provider-gnss",
+    "crates/provider-ble",
+    "crates/provider-wifi",
+    "crates/provider-ip-net",
+    "crates/provider-cellular",
+    "crates/provider-baro",
+    "crates/provider-imu",
+    "crates/provider-ambient",
     "crates/verifier",
     "crates/ffi",
 ]

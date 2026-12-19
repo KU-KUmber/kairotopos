@@ -1,0 +1,12 @@
+[package]
+name = "kairotopos-provider-cellular"
+description = "Cellular tower identity and timing-advance provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+serde_json.workspace = true

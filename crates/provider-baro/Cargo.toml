@@ -1,0 +1,12 @@
+[package]
+name = "kairotopos-provider-baro"
+description = "Barometric altitude and floor provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+kairotopos-geo.workspace = true

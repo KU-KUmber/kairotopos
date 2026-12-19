@@ -393,11 +393,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-provider-ambient"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
+name = "kairotopos-provider-baro"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "kairotopos-geo",
+]
+
+[[package]]
+name = "kairotopos-provider-ble"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "kairotopos-core",
+ "kairotopos-geo",
+ "sha2",
+]
+
+[[package]]
+name = "kairotopos-provider-cellular"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "serde_json",
+]
+
+[[package]]
 name = "kairotopos-provider-gnss"
 version = "0.1.0"
 dependencies = [
  "kairotopos-core",
  "kairotopos-geo",
+]
+
+[[package]]
+name = "kairotopos-provider-imu"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+]
+
+[[package]]
+name = "kairotopos-provider-ip-net"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -407,6 +455,15 @@ dependencies = [
  "kairotopos-core",
  "kairotopos-totp",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kairotopos-provider-wifi"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "kairotopos-geo",
  "serde_json",
 ]
 
