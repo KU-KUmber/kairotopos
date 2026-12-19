@@ -6,9 +6,9 @@
 //! allowed position.
 //!
 //! The provider is **pure logic**: camera frames, face embeddings, liveness
-//! scores, and VPS fixes are produced on device by the on-device models and
-//! arrive through the [`CvSource`] trait, which the native/FFI layer implements.
-//! Nothing in this crate touches a camera, a model runtime, or the OS.
+//! scores, and VPS fixes are produced on device by the native models and arrive
+//! through the [`CvSource`] trait, which the native/FFI layer implements. Nothing
+//! in this crate touches a camera, a model runtime, or the OS.
 //!
 //! ## What this proves — and what it does not
 //!
@@ -58,10 +58,13 @@
 //! Every [`PresenceEvidence`] carries a `raw` map for audit: `cosine_similarity`,
 //! `liveness_score`, `bbox`, `captured_at_ms`, `embedding_len`, and — when VPS
 //! ran — `vps_map_id`, `vps_position`, `vps_orientation_quat`, `vps_confidence`,
-//! and `vps_distance_m`. Rejections also carry `reason` (one of the
-//! `*_below_threshold`, `*_invalid`, `*_mismatch`, `*_unconfigured`,
-//! `vps_misconfigured`, `vps_position_invalid`, `vps_position_out_of_bounds`
-//! strings). Embeddings themselves are never copied into `raw`.
+//! and `vps_distance_m`. Rejections also carry `reason`: one of
+//! `reference_embedding_unconfigured`, `empty_embedding`,
+//! `embedding_length_mismatch`, `non_finite_embedding`, `non_finite_liveness`,
+//! `liveness_below_threshold`, `embedding_not_comparable`,
+//! `cosine_below_threshold`, `vps_misconfigured`, `vps_position_invalid`, or
+//! `vps_position_out_of_bounds`. Embeddings themselves are never copied into
+//! `raw`.
 //!
 //! ## Fail-closed contract
 //!
@@ -724,11 +727,11 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
     // the reference) is collinear for every practical purpose. Snap it so a
     // `min_cosine_similarity` of 1.0 behaves as documented ("equal is a match").
     if cosine > 1.0 - 1e-12 {
-        1.0
+        Some(1.0)
     } else if cosine < -1.0 + 1e-12 {
-        -1.0
+        Some(-1.0)
     } else {
-        cosine
+        Some(cosine)
     }
 }
 

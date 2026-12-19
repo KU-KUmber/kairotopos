@@ -550,14 +550,14 @@ impl PresenceProvider for UltrasonicPresenceProvider {
         };
 
         // 6. Nonce binding: the captured code must carry *this* challenge nonce.
-        let raw = raw_evidence(
-            &self.config,
-            Some(&audio),
-            Some(capture_age_ms),
-            Some(&report),
-            None,
-        );
         if decoded_nonce != expected_nonce {
+            let raw = raw_evidence(
+                &self.config,
+                Some(&audio),
+                Some(capture_age_ms),
+                Some(&report),
+                Some("nonce_mismatch"),
+            );
             let anti_spoof = Some(AntiSpoofSignals {
                 replay_detected: Some(true),
                 timestamp_delta_ms: Some(capture_age_ms),
@@ -567,6 +567,13 @@ impl PresenceProvider for UltrasonicPresenceProvider {
         }
 
         // 7. Valid challenge-response code.
+        let raw = raw_evidence(
+            &self.config,
+            Some(&audio),
+            Some(capture_age_ms),
+            Some(&report),
+            None,
+        );
         let anti_spoof = Some(AntiSpoofSignals {
             replay_detected: Some(false),
             timestamp_delta_ms: Some(capture_age_ms),
