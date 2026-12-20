@@ -122,7 +122,7 @@ pub fn evaluate_policy(
 /// provider registry):
 ///
 /// * `schema` is set to the core's `PAYLOAD_SCHEMA`
-///   (`"kairotopos.attestation/v1"`);
+///   (`"kairotopos.attestation/v2"`);
 /// * `issued_at` is `now_ms`;
 /// * `expires_at` is `min(challenge.expires_at, now_ms + ttl)`, where `ttl`
 ///   defaults to the core's `DEFAULT_ATTESTATION_TTL_MS` (30 000 ms);

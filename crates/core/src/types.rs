@@ -147,7 +147,11 @@ pub struct EvaluationResult {
 }
 
 /// Schema identifier for the current `PresencePayload` attestation format.
-pub const PAYLOAD_SCHEMA: &str = "kairotopos.attestation/v1";
+///
+/// `v2` switched the signing-input canonicalization from `serde_json` field
+/// order to RFC 8785 JCS (`serde_jcs`); signatures made under `v1` are not
+/// valid under `v2` and vice versa.
+pub const PAYLOAD_SCHEMA: &str = "kairotopos.attestation/v2";
 
 /// The signable attestation produced by a verification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -899,7 +899,7 @@ fn sign_and_verify_round_trip_through_ffi_types() {
     ];
     let result = evaluate_policy(policy, evidence, false).unwrap();
     let payload = create_payload(challenge.clone(), result, NOW, Some(30_000)).unwrap();
-    assert_eq!(payload.schema, "kairotopos.attestation/v1");
+    assert_eq!(payload.schema, "kairotopos.attestation/v2");
     assert_eq!(payload.issued_at, NOW);
     assert_eq!(payload.expires_at, NOW + 30_000);
     assert_eq!(payload.challenge, challenge);

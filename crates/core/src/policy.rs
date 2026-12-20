@@ -272,27 +272,18 @@ fn describe(
 /// Used by the server to bind a challenge to the exact policy it will later
 /// evaluate, so a policy cannot be silently swapped between issue and verify.
 ///
-/// The serialization is `serde_json::to_string(&policy)`: deterministic because
-/// `Policy` contains only declaration-ordered fields and `Vec`s (no maps), and
-/// because `f64`/`usize` serialize losslessly. **Migration note:** this should be
-/// moved to RFC 8785 JSON Canonicalization Scheme (JCS) with P0-3 so the hash is
-/// stable across JSON encoders, not just this one.
-///
-/// Returns an error when the policy contains a non-finite `f64` (a NaN or
-/// infinite threshold/weight). `serde_json` would serialize such a value as
-/// `null`, which collides with a `None` threshold/weight and would make two
-/// different policies hash identically; a non-finite policy is therefore
-/// rejected outright.
-///
-/// `-0.0` and `+0.0` are normalized to `+0.0` before serialization so that
-/// IEEE-754 signed zero does not change the hash.
+/// The serialization is RFC 8785 JCS (`serde_jcs`): object keys are sorted and
+/// numbers use the ECMAScript shortest form, so the hash is reproducible by
+/// non-Rust verifiers. `-0.0`/`+0.0` are normalized before serialization, and a
+/// policy containing a non-finite `f64` is rejected (a NaN/infinite threshold or
+/// weight must not hash identically to a `None`).
 pub fn policy_hash(policy: &Policy) -> Result<[u8; 32]> {
     if !policy_has_finite_floats(policy) {
         return Err(Error::Serialization(
             "policy contains a non-finite float and cannot be hashed".to_string(),
         ));
     }
-    let canonical = serde_json::to_string(&policy.normalized())
+    let canonical = serde_jcs::to_string(&policy.normalized())
         .map_err(|e| Error::Serialization(format!("policy serialization failed: {e}")))?;
     let mut hasher = Sha256::new();
     hasher.update(canonical.as_bytes());
