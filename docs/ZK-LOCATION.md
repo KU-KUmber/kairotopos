@@ -1,18 +1,22 @@
-# ZK-Location Provider — Design Document
+# ZK-Location Provider — Design & Implementation
 
-Design for `kairotopos-provider-zk-location`: a zero-knowledge proof that a
-self-claimed point lies inside a public geofence polygon, **without revealing
-the point**. This is the last unimplemented provider (see
-[`HANDOFF.md`](../HANDOFF.md)) and the hardest: it needs a ZK proof system and a
-circuit, and it does **not** fit the current client-only verification model
-unchanged.
+Zero-knowledge **geofence-membership** provider: proves that a claimed point lies
+inside a public polygon **without revealing the point**. This is the last
+provider on the roadmap and is now **implemented** in
+[`crates/provider-zk-location`](../crates/provider-zk-location).
+
+> **Status note / deviation.** The original design (below, "Deviations")
+> recommended **PLONK** over BLS12-381 with a **universal SRS** and a
+> `base_confidence` of `0.9`. The implemented crate uses **Groth16** over
+> BLS12-381 (arkworks 0.6) with a **fixed-shape 64-slot circuit**, a
+> **circuit-specific trusted setup**, and `base_confidence = 0.45`. The
+> deviations are enumerated in §9.
 
 Companion docs: [`ARCHITECTURE.md`](../ARCHITECTURE.md) (provider framework,
-fail-closed rules, confidence model), [`docs/PROVIDERS.md`](./PROVIDERS.md)
-(implemented-provider reference + `*Source` conventions),
-[`PLANNING.md`](../PLANNING.md) (milestone M11). The reference provider pattern
-this design must follow is
-[`crates/provider-gnss/src/lib.rs`](../crates/provider-gnss/src/lib.rs).
+confidence model), [`docs/PROVIDERS.md`](./PROVIDERS.md) (provider reference),
+[`docs/SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md) (where the
+server-side verifier plugs in), [`docs/RESEARCH.md`](./RESEARCH.md) (§7 /
+P0-7 flagged the PLONK→Groth16 pivot and the stale docs).
 
 ---
 
@@ -20,380 +24,297 @@ this design must follow is
 
 ### 1.1 The statement
 
-Given
+For a **public** geofence polygon `G = (v₀, …, v_{n-1})` (carried in
+`challenge.geo.polygon`) and a **secret** point `P = (lat, lon)`, the prover
+produces a proof `π` of:
 
-- a **public** geofence polygon `G = (v₀, …, v_{n-1})` — already carried to the
-  prover in `challenge.geo.polygon` (`GeoHint` in
-  [`crates/core/src/types.rs`](../crates/core/src/types.rs)) — and
-- a **secret** point `P = (lat, lon)` held by the prover,
+```text
+∃ P : inside(G, P)  ∧  H = H(nonce ‖ challenge_id ‖ issued_at)
+```
 
-the prover generates a proof π of the statement:
-
-> **∃ P : `inside(G, P)` ∧ `H = H(nonce ‖ challenge_id ‖ issued_at)`**
-
-where `H` is a hash binding the proof to one fresh challenge. The verifier
-checks π against public inputs `(G, H)` and learns **only** the boolean "inside"
-— never `P`.
+`H` is a domain-separated, length-prefixed SHA-256 hash
+([`binding_hash`](../crates/provider-zk-location/src/binding.rs)) and a **public
+input of the circuit**, so a captured proof cannot be replayed against a
+different challenge. The verifier learns only the boolean "inside" — never `P`.
 
 ### 1.2 Trust model — the central caveat
 
 **ZK hides the coordinate; it does not make the coordinate honest.** The prover
-is free to *invent* any `P` inside `G` (e.g. the polygon centroid) and produce a
-valid proof for it. The ZK layer therefore provides **privacy** and
-**non-malleability**, but the statement "the device is physically at `P`" is
-still only as strong as the source that produced `P` (today: GNSS, which is
-itself a self-asserted, spoofable claim — see
-[`crates/provider-gnss/src/lib.rs`](../crates/provider-gnss/src/lib.rs)).
+may invent any point inside `G` and prove membership for it. ZK-location is a
+*privacy-preserving geofence-membership attestation*, **not** a presence proof
+on its own — it must be fused in a `Policy` with a challenge-response modality
+(QR / BLE-GATT / NFC / ultrasonic) that actually constrains physical presence.
 
-Consequences that drive the whole design:
+Two consequences drive the design:
 
-1. **ZK-location is a privacy-preserving *geofence-membership attestation*, not a
-   presence proof on its own.** It must be fused (in a `Policy`) with a
-   challenge-response modality (QR / BLE-GATT / NFC / ultrasonic) that actually
-   constrains physical presence.
-2. **Its confidence must be capped below `1.0`**, exactly like GNSS, because the
-   witness is self-asserted (see §4.4 and
-   [`ARCHITECTURE.md` §7.3](../ARCHITECTURE.md#73-confidence-model)).
-3. **The proof is only meaningful if the *server* verifies it.** The client can
-   trivially generate a valid proof for a fabricated point, so a client-side
-   "proof generated ⇒ confidence 1.0" is meaningless without server-side
-   re-verification. This requires extending `kairotopos-verifier` (see §6.6).
+1. **Confidence is capped below `1.0`.** The witness is self-asserted, so
+   `base_confidence` is capped at `MAX_BASE_CONFIDENCE = 0.45` (below the policy
+   engine's default `0.5` threshold).
+2. **The proof is only meaningful if the server re-verifies it.** The client can
+   prove any fabricated point, so `ZkLocationVerifier` (server side) is
+   mandatory, wired into `ServerVerifier`'s evidence hooks (§7).
 
 ### 1.3 Roles
 
 | Party | Holds | Trust |
 | --- | --- | --- |
-| Prover (client device) | secret `P`, proving key `pk` | untrusted |
-| Verifier (backend) | public `G`, `H`, verifying key `vk` | trusted |
-| Setup authority | universal SRS (PLONK) or circuit CRS (Groth16) | trusted once, at ceremony time |
+| Prover (client) | secret `P`, proving key `pk` | untrusted |
+| Verifier (server) | public `G`, `H`, verifying key `vk` (pinned to `vk_id`) | trusted |
+| Setup authority | circuit-specific Groth16 CRS | trusted once, at ceremony time |
 
 ---
 
-## 2. Proof-system choice
+## 2. Proof system — Groth16 over BLS12-381
 
-| System | Proof size | Verify | Setup | Rust crate | Verdict |
-| --- | --- | --- | --- | --- | --- |
-| **PLONK** | ~400–500 B (BLS12-381) | few ms | **universal** SRS, reusable | `ark-plonk`, `halo2_proofs` | ✅ **primary** |
-| **Groth16** | ~128 B | ~3 pairings, fastest | **circuit-specific** trusted setup | `ark-groth16`, `bellman` | ⚠️ later optimization |
-| Bulletproofs | ~700 B+ | **O(n)** linear — slow for big circuits | transparent | `bulletproofs`, `ark-r1cs-std` | ❌ reject |
-| STARK | tens of KB | heavy | transparent | `winterfell`, `plonky2` | ❌ reject |
+| Property | Value |
+| --- | --- |
+| System | Groth16 (SNARK) over the BLS12-381 curve |
+| Crates | `ark-groth16` 0.6, `ark-bls12-381` 0.6 (`ark-snark` / `ark-serialize`) |
+| `raw.scheme` | `"groth16-bls12-381"` |
+| Proof size | 192 bytes compressed |
+| Verification | constant-size pairing check (independent of `n`) |
+| Setup | **circuit-specific** (not universal) |
 
-**Recommendation: PLONK over BLS12-381 via the `arkworks` stack.**
-
-Rationale:
-
-- **Universal setup is the decisive factor.** The circuit size varies with
-  polygon vertex count `n`. PLONK needs *one* universal SRS (powers-of-tau)
-  reusable for every `n` up to a bound; Groth16 needs a **separate trusted
-  setup per circuit** (i.e. per vertex count / coordinate scale), which is an
-  ongoing ceremony + toxic-waste management burden for a crate that will ship
-  many circuit shapes.
-- **Verification is cheap and constant** (a few ms of pairings/MSM), which is
-  what a server verifying many attestations needs.
-- **`ark-r1cs-std` gives mature comparison/bits gadgets** (`ComparatorGadget`,
-  signed-integer gadgets in `bits`/`cmp`), which the point-in-polygon circuit
-  depends on (§3). `ark-plonk` consumes the same constraint system, so switching
-  to `ark-groth16` later is a drop-in if proof size becomes the bottleneck.
-
-**Concrete crates:** `ark-ff`, `ark-ec`, `ark-bls12-381`, `ark-r1cs-std`,
-`ark-plonk` (+ `ark-serialize`/`ark-relations`/`ark-std` transitively). Keep
-`ark-groth16` behind a feature flag for the size/speed tradeoff. Alternative
-implementation if `arkworks` proves awkward on mobile: `halo2` (zcash), which is
-also PLONK-ish (UltraPLONK + lookups) with a reusable KZG SRS.
-
-**Curve note:** BLS12-381 is the arkworks default and fine for server-side
-verification. If the proof ever needs on-chain (Ethereum) verification, switch
-to BN254 (`ark-bn254`); not a requirement now.
+The original design's `ark-plonk` is **not published on crates.io**, so the
+implemented system is Groth16 — the design's own documented fallback for proof
+size. Because the circuit is **fixed-shape** (§3), one key pair covers every
+polygon up to 64 vertices, recovering the practical benefit the design wanted
+from a universal SRS.
 
 ---
 
-## 3. Circuit for point-in-polygon
+## 3. Circuit — fixed-shape, 64 triangle slots
 
-### 3.1 Why naive ray casting is the wrong circuit
+The circuit has a **uniform shape independent of the polygon's vertex count**:
 
-The classic even-odd ray-casting algorithm
-([`crates/geo/src/lib.rs`](../crates/geo/src/lib.rs), `point_in_polygon`) is
-easy in ordinary Rust but painful as an arithmetic circuit:
+| Property | Value |
+| --- | --- |
+| Triangle slots | `TRIANGLE_SLOTS = 64` |
+| Coordinate bits | `COORDINATE_BITS = 32` (`[0, 2^32)` grid range) |
+| R1CS constraints | **660** |
+| Public inputs | **386** (384 triangle-table coordinates + 2 hash limbs) |
+| Witness | point `(x, y)` + secret triangle index `i` |
 
-1. **Division** — the ray/edge intercept `(x1-x0)*(y-y0)/(y1-y0) + x0` requires a
-   field division, and `y1-y0 = 0` for horizontal edges makes it undefined;
-   every horizontal edge needs a guarded branch.
-2. **Fractional intercepts** — comparing `x < rational` in a field needs
-   cross-multiplication plus a sign of `(y1-y0)` branch.
-3. **Vertex/ray degeneracies** — a ray that grazes a vertex toggles the parity
-   wrongly unless perturbed.
+The prover selects **one** triangle of the deterministic triangulation in the
+witness; the circuit checks membership in that triangle with exact,
+wraparound-proof, bit-decomposed edge tests and binds the choice to the public
+triangle table with a **64-to-1 multiplexer**. The table is padded with copies of
+the last real triangle so every 6-bit index selects a real (non-degenerate,
+counter-clockwise) triangle.
 
-These branch-and-division structures explode constraint count and are easy to
-get subtly wrong.
+**Edge test without wraparound.** For a counter-clockwise triangle `(A, B, C)`:
 
-### 3.2 Recommended: triangulate, then OR over "point-in-triangle"
-
-Because `G` is **public**, triangulate it **off-circuit** once (ear clipping for
-any simple polygon) into `T = n-2` triangles. The circuit then has a *uniform*
-shape independent of polygon topology:
-
-```
-inside(P, G) = OR over t ∈ triangles  of  in_triangle(P, t)
+```text
+in_triangle  ⇔  cross(A,B,P) >= 0 ∧ cross(B,C,P) >= 0 ∧ cross(C,A,P) >= 0
 ```
 
-`in_triangle` is the "same side of all three edges" test, which needs **no
-division** and **no branch**. For triangle `(A,B,C)` and point `P`, with the
-signed cross product
+Coordinates are range-checked to `[0, 2^32)`, so each cross product lies in
+`(-2^65, 2^65)`. The circuit witnesses the shifted value `D = d + 2^65` and
+bit-decomposes it into 66 bits; `2^66 < p`, so the decomposition is exact and
+`d >= 0 ⇔ bit 65 of D = 1`. Points on an edge/vertex yield `D = 2^65` (top bit
+set) and count as **inside**.
 
-```
-cross(O,U,V) = (U.x - O.x)·(V.y - O.y) − (U.y - O.y)·(V.x - O.x)
-
-d1 = cross(A,B,P),  d2 = cross(B,C,P),  d3 = cross(C,A,P)
-has_neg = (d1 < 0) ∨ (d2 < 0) ∨ (d3 < 0)
-has_pos = (d1 > 0) ∨ (d2 > 0) ∨ (d3 > 0)
-in_triangle = ¬(has_neg ∧ has_pos)
-```
-
-This is orientation-agnostic and treats points exactly on an edge as inside.
-Per triangle: **6 multiplications + 6 subtractions + 6 sign comparisons + 4
-boolean ops**. Each comparison `d < 0` is a comparator gadget against a
-two's-complement midpoint (see §3.3). Total circuit ≈ `T · O(1)` constraints —
-for `n = 64` vertices (T = 62) that is on the order of a few thousand
-constraints, comfortably provable on-device.
-
-**Degenerate-triangle caveat:** ear clipping excludes zero-area ears; the
-triangulation step must skip collinear vertices, and the verifier must
-triangulate **identically** (deterministic, same vertex order).
-
-### 3.3 Fixed-point quantization — the actual hard part
-
-Field arithmetic is modular: a multiplication wraps `mod p`. For the comparisons
-to be *exact* (not wraparound-forgeable), coordinates must be **range-checked
-fixed-point integers**:
-
-1. Project `G` and `P` to a **local planar grid** (equirectangular around the
-   polygon centroid is sufficient at presence scale) in **integer centimeters**
-   (scale `1e2`) or microdegrees (scale `1e6`).
-2. Range-check every coordinate to `[0, 2^k)` with `2^k < √p` so that products
-   in `cross(...)` cannot overflow. With BLS12-381 (`p ≈ 2^255`), `k ≤ 64` is
-   safe; `k = 48`–`64` comfortably covers any geofence.
-3. Interpret signedness via two's complement: `d < 0` ⇔ the top bit of `d`'s
-   `k`-bit window is set. Use `ark-r1cs-std`'s `ComparatorGadget` (or a manual
-   `ToBitsGadget` sign-bit extraction) against the midpoint `2^{k-1}`.
-
-Precision loss is one grid unit (cm-scale) — negligible next to the meters of
-GNSS error that already dominate the honest-location assumption.
+The polygon is **projected, validated, quantized and triangulated off-circuit**
+in deterministic integer arithmetic ([`polygon.rs`](../crates/provider-zk-location/src/polygon.rs)):
+equirectangular projection around the centroid, centimetre grid (default
+`coordinate_scale = 100`), simple/non-degenerate validation (≤ 64 vertices),
+and ear-clipping into `n - 2` strictly counter-clockwise triangles — the prover
+and verifier derive the **same** table.
 
 ---
 
-## 4. API form
+## 4. Trusted setup (circuit-specific)
 
-### 4.1 The witness source (`*Source` trait)
+Groth16 requires a **per-circuit trusted setup**. The crate provides:
 
-The prover's secret input is the honest location. It follows the canonical
-`*Source` shape from
-[`crates/provider-gnss/src/lib.rs`](../crates/provider-gnss/src/lib.rs):
+- `ZkProver::setup(vk_id, params)` — in-process setup from the OS CSPRNG,
+  discarding the toxic waste. **Development / tests / interoperability only.**
+- `ZkProver::setup_with_seed(vk_id, params, seed)` — deterministic setup from a
+  32-byte seed. **Tests only** (anyone with the seed can forge).
+- `ZkProver::from_keys(vk_id, params, pk_bytes, vk_bytes)` — the **production
+  path**: load ceremony-generated compressed keys and check that the embedded
+  verifying key matches `vk_bytes` and has the fixed circuit's shape.
+
+`ZkLocationVerifier::from_verifying_key_bytes(...)` is the server equivalent.
+`vk_id` (default `"zk-loc-v1"`) pins curve, scale, vertex cap and circuit
+version; the `vk_id → vk` mapping is an **operator trust boundary** (the shape
+check does not cryptographically bind a `vk_id` to a specific ceremony key).
+
+---
+
+## 5. API
+
+### 5.1 Witness source
 
 ```rust
 pub trait ZkLocationSource: Send + Sync {
     fn check_availability(&self) -> AvailabilityReport;
     fn request_permissions(&self) -> PermissionReport;
-    /// The claimed point (private witness). Typically delegated to a GNSS source.
-    fn honest_location(&self) -> kairotopos_core::Result<GeoPoint>;
+    fn honest_location(&self) -> Result<GeoPoint>;   // private witness
+    fn witness(&self) -> Result<ZkLocationWitness>;  // + is_mocked / accuracy
+}
+
+pub struct ZkLocationWitness {
+    pub point: GeoPoint,
+    pub is_mocked: bool,
+    pub horizontal_accuracy_m: Option<f64>,
 }
 ```
 
-In practice this is a thin adapter over the existing `GnssSource` (reusing its
-`is_mocked` / fix-quality checks as a pre-filter before proving).
+Typically a thin adapter over `GnssSource`, forwarding its `is_mocked` flag and
+`horizontal_accuracy_m`.
 
-### 4.2 Prover side (client, in the provider crate)
+### 5.2 Provider (prover side)
 
 ```rust
 pub struct ZkLocationPresenceProvider {
     source: Arc<dyn ZkLocationSource>,
-    prover: ZkProver,                 // holds proving key + circuit params
+    prover: ZkProver,                 // holds pk + vk, pinned to a vk_id / params
     config: ZkLocationProviderConfig,
     now_ms: Option<u64>,
 }
-
-impl PresenceProvider for ZkLocationPresenceProvider {
-    fn id(&self) -> ProviderId { "zk-location".to_string() }
-    // check_availability / request_permissions delegate to `source`.
-
-    fn verify(&self, challenge: &PresenceChallenge) -> Result<PresenceEvidence> {
-        // 1. require challenge.geo.polygon (else fail-closed: confidence 0.0)
-        // 2. read witness P; apply the GNSS-style honesty pre-filter (is_mocked, accuracy)
-        // 3. triangulate polygon; build public inputs (vertices, H = hash(nonce‖id‖issued_at))
-        // 4. prove: π = ZkProver::prove(pk, P, G, H)
-        // 5. emit evidence:
-        //    confidence = config.base_confidence   (success)  |  0.0 (any failure)
-        //    raw = { "proof": π, "vk_id": config.vk_id, "polygon_hash": … }
-    }
-}
 ```
 
-**Serialized proof type** (FFI-mappable per
-[`ARCHITECTURE.md` §5.3](../ARCHITECTURE.md#53-ffi-mappable-structure-rules-non-negotiable)
-— `Vec<u8>`, no fixed arrays, no tuples):
+`verify` runs a fixed check order: polygon present → vertex cap → witness read →
+structural sanity → `is_mocked` (reject with `mock_location_detected`) →
+accuracy bound → membership pre-flight → `prove`. Legitimate rejections are
+`Ok(confidence 0.0)` with `raw["rejection_reason"]`; `Err` is reserved for an
+operational source/proving failure.
 
-```rust
-pub struct ZkProof {
-    pub proof_bytes: Vec<u8>,   // canonical PLONK proof encoding
-    pub vk_id: String,          // circuit version → verification key
-    pub nonce_hash: Vec<u8>,    // public input H (binds to the challenge)
-    pub polygon_hash: Vec<u8>,  // public input: commitment to G
-}
-```
-
-### 4.3 Verifier side (server, in `kairotopos-verifier`)
-
-```rust
-pub struct ZkLocationVerifier {
-    vk: ark_plonk::VerifyingKey,       // or a HashMap<vk_id, VerifyingKey>
-}
-
-impl ZkLocationVerifier {
-    /// Verify π against the polygon and the challenge binding hash.
-    pub fn verify_proof(&self, proof: &ZkProof,
-                        polygon: &[GeoPoint], nonce_hash: &[u8]) -> bool;
-}
-```
-
-This is **not** part of `PresenceProvider`; it is a server-side addition that
-must be wired into payload verification (§6.6).
-
-### 4.4 Configuration
-
-Mirrors `GnssProviderConfig` (with `Default`, `validate()`, sanitized
-`with_config`) from the reference provider:
+### 5.3 Configuration
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `coordinate_scale` | `1e2` (cm) | fixed-point grid resolution |
-| `max_polygon_vertices` | `64` | circuit size cap; larger ⇒ pad or reject |
-| `base_confidence` | `0.9` | **cap < 1.0** — witness is self-asserted |
+| `coordinate_scale` | `100` (cm) | fixed-point grid resolution (must match the key) |
+| `max_polygon_vertices` | `64` | circuit cap; larger ⇒ reject |
+| `base_confidence` | `0.45` | **cap** — witness is self-asserted |
 | `vk_id` | `"zk-loc-v1"` | circuit version → verifying key |
-| `prover_threads` | `1` | rayon parallelism for MSM (mobile = 1) |
+| `prover_threads` | `1` | MSM parallelism hint (informational) |
+| `max_horizontal_accuracy_m` | `50.0` | witness pre-filter (GNSS-style) |
 
-### 4.5 Confidence & anti-spoof semantics
+`validate()` rejects `base_confidence > 0.45`; `sanitized()` clamps it. The
+provider's `with_config` also **aligns** `coordinate_scale`, `vk_id`, and the
+vertex cap to the proving key, so a proof is never emitted for the wrong circuit.
 
-- **Proof generated** → `confidence = base_confidence` (`0.9`), `anti_spoof: None`.
-- **Any failure** (missing polygon, no witness, mocked location, proof-gen error)
-  → `confidence = 0.0` (fail-closed per
-  [`ARCHITECTURE.md` §4](../ARCHITECTURE.md#4-error-strategy--fail-closed-rules)).
-- Reuse the GNSS pre-filter so a **mocked** witness is caught before proving:
-  `mock_location_detected: Some(true)` when the underlying source reports a mock.
-- The proof itself is the anti-replay mechanism: because `H` (nonce binding) is
-  a public input, a captured proof cannot be replayed against a different
-  challenge. No new `AntiSpoofSignals` field is required.
+### 5.4 Proof type
 
----
-
-## 5. Dependencies, size, performance
-
-### 5.1 Dependencies
-
-Workspace additions (heavy — this crate will dominate build time):
-
-```toml
-ark-ff, ark-ec, ark-bls12-381, ark-r1cs-std, ark-plonk
-# optional, feature-gated:
-ark-groth16
-# existing workspace deps reused:
-rand, serde, serde_json, kairotopos-core, kairotopos-geo
+```rust
+pub struct ZkProof {
+    pub proof_bytes: Vec<u8>,  // 192-byte compressed Groth16 proof
+    pub vk_id: String,
+    pub nonce_hash: Vec<u8>,   // 32-byte challenge-binding H
+    pub polygon_hash: Vec<u8>, // 32-byte commitment to the raw polygon + scale
+}
 ```
 
-`kairotopos-geo` provides the *reference* `point_in_polygon` and
-`haversine_m`, used in tests to cross-check the circuit against the honest
-implementation, and for the planar projection helper.
+Carried in `PresenceEvidence.raw` via `ZkProof::to_raw` /
+`from_raw` (`scheme`, `proof` base64url, `vk_id`, `nonce_hash`/`polygon_hash`
+hex).
 
-### 5.2 Size & performance (order-of-magnitude; measure before shipping)
+### 5.5 Verifier (server side)
 
-| Metric | Estimate |
+```rust
+pub struct ZkLocationVerifier { /* vk pinned to vk_id + params */ }
+
+impl ZkLocationVerifier {
+    pub fn from_verifying_key_bytes(vk_id, params, vk_bytes) -> Result<Self>; // production
+    pub fn verify_proof(&self, proof, polygon, nonce_hash) -> bool;
+    pub fn verify_challenge_proof(&self, proof, challenge) -> bool;
+    pub fn verify_evidence(&self, evidence, challenge) -> bool;
+}
+impl EvidenceVerifier for ZkLocationVerifier { /* provider_id() == "zk-location" */ }
+```
+
+The verifier **never trusts** the prover's `nonce_hash` / `polygon_hash`: it
+rebuilds `H` from the challenge, re-validates / re-quantizes / re-triangulates
+the polygon, and runs the pairing check against the pinned key. `ZkLocationVerifier`
+lives in the provider crate (not the server crate) so the server can consume it
+through the core `EvidenceVerifier` contract without a dependency cycle.
+
+---
+
+## 6. Confidence & anti-spoof semantics
+
+- **Proof generated** → `confidence = base_confidence` (`0.45`, clamped to
+  `MAX_BASE_CONFIDENCE`), `anti_spoof: None`, proof in `raw`.
+- **`is_mocked`** → `confidence 0.0` + `mock_location_detected: Some(true)`
+  (before any proving work).
+- **Legitimate rejections** (missing/invalid polygon, witness outside the
+  polygon or grid) → `confidence 0.0` + `raw["rejection_reason"]`.
+- **Anti-replay** is the challenge-binding hash `H` as a public input, not a new
+  `AntiSpoofSignals` field.
+
+---
+
+## 7. Server-side verification wiring
+
+`ZkLocationVerifier` implements the core [`EvidenceVerifier`](../crates/core/src/evidence.rs)
+contract (`Pass` / `Fail` / `NotApplicable`). An application injects it into the
+stateful [`ServerVerifier`](../crates/verifier/src/server.rs) hook map via
+`ServerVerifier::with_evidence_verifier(verifier.into_evidence_verifier())`, so
+the server re-verifies the proof against the challenge it issued and re-evaluates
+the policy over re-verified evidence. See
+[`docs/SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md).
+
+---
+
+## 8. Performance (measured, debug build)
+
+| Metric | Value |
 | --- | --- |
-| Proof size | PLONK ~400–500 B; Groth16 ~128 B |
-| Proving time (mobile) | ~tens of ms at `n=8`; ~1–3 s at `n=64`; grows with `T = n-2` |
-| Verifying time (server) | ~2–5 ms |
-| Binary/bloat | arkworks adds large target footprint; keep behind a feature flag or isolate in this crate |
+| Proof size | 192 bytes compressed |
+| Proving | ~190 ms (any polygon ≤ 64 vertices) |
+| Verifying | ~75 ms |
+| Constraints | 660 R1CS (constant in `n`) |
 
-The asymmetry (expensive prove, cheap verify) is acceptable for PoP: one device
-proves once per challenge; the server verifies many. Cap
-`max_polygon_vertices` (default 64) so mobile proving stays bounded; polygons
-larger than the cap are rejected fail-closed.
+Both numbers are dominated by fixed-size MSM/pairing work, not polygon size;
+release builds are substantially faster.
 
 ---
 
-## 6. Limitations & security caveats
+## 9. Deviations from the original design
 
-1. **Does not establish honesty of `P`.** The prover may fabricate any point
-   inside `G`. ZK provides privacy + non-malleability, not truthfulness. Always
-   fuse with a challenge-response modality in the `Policy`.
-2. **Trusted/universal setup.** PLONK requires a universal SRS (Groth16 a
-   per-circuit CRS). A compromised setup forges proofs. Document the ceremony,
-   key custody, and revocation; never generate a circuit's keys ad hoc in
-   production.
-3. **Replay requires nonce binding.** Without `H = hash(nonce‖id‖issued_at)` as a
-   public input, a captured proof is replayable. Nonce binding is mandatory, not
-   optional.
-4. **Polygon validity is a soundness precondition.** Self-intersecting or
-   degenerate polygons break triangulation and can yield unsound membership. The
-   verifier must validate "simple polygon" and reject otherwise, and both sides
-   must triangulate **deterministically and identically**.
-5. **Field wraparound.** A range-check failure lets a multiplication wrap `mod p`
-   and forge a comparison. All coordinates and intermediates must be
-   range-checked (`§3.3`); this is the most common ZK-circuit bug.
-6. **Server must re-verify the proof.** The current
-   [`crates/verifier/src/lib.rs`](../crates/verifier/src/lib.rs)
-   (`PresencePayloadVerifier`) only checks signature, schema, freshness, and
-   `decision == Accepted`; it does **not** re-verify evidence. ZK-location is
-   meaningless until the server verifies `π` against `G` and `H`. This is the
-   "server-side evidence re-verification" item flagged in
-   [`HANDOFF.md`](../HANDOFF.md).
-7. **Verification-key / circuit versioning.** `vk_id` must pin the exact circuit
-   (curve, scale, max vertices, gadget version) to its `VerifyingKey`. A
-   mismatched key must reject, not panic.
-8. **Mock location defeats the witness.** Reuse the GNSS `is_mocked` pre-filter;
-   a proof over a mocked point is a valid proof over a dishonest point.
-9. **Quantization boundary.** A point within one grid unit of an edge can flip
-   classification. Define on-edge policy (inside, by the §3.2 test) and document
-   it as a known, bounded ambiguity.
-
----
-
-## 7. Recommended MVP scope & phases
-
-### 7.1 MVP scope (tight, shippable)
-
-- PLONK over BLS12-381 (`ark-plonk`), universal SRS.
-- Fixed-point cm grid, local planar projection, range-checked.
-- Simple polygons only; `n ≤ 64`; ear-clipping triangulation off-circuit.
-- Statement `∃P : inside(G,P) ∧ H = hash(nonce‖id‖issued_at)`.
-- Client `kairotopos-provider-zk-location` (prover) + server `ZkLocationVerifier`.
-- Nonce-bound proof in `PresenceEvidence.raw`; `vk_id` versioning.
-- Tests (below) cross-check the circuit against `kairotopos-geo::point_in_polygon`.
-
-### 7.2 Unit-test cases (named)
-
-- `honest_proof_verifies_for_point_inside_polygon`
-- `outside_point_proof_is_rejected` (prove a point outside; verify fails)
-- `forged_proof_is_rejected` (tamper `proof_bytes`)
-- `replay_with_different_nonce_is_rejected` (rebind nonce hash)
-- `tampered_polygon_is_rejected` (change one vertex, re-verify)
-- `point_on_edge_classified_inside`
-- `degenerate_polygon_rejected_fail_closed`
-- `self_intersecting_polygon_rejected`
-- `mocked_witness_fails_closed_with_signal`
-- `missing_polygon_fails_closed`
-- `polygon_over_vertex_cap_rejected`
-- `circuit_agrees_with_geo_point_in_polygon` (property: random points vs. reference)
-
-### 7.3 Phase plan
-
-| Phase | Deliverable | Gate |
+| Design (original) | Implemented | Reason |
 | --- | --- | --- |
-| **0 — spike** | ark-plonk hello-world; benchmark prove/verify at `n=8/32/64` on-device | measure proves MVP timing is acceptable |
-| **1 — circuit** | fixed-point projection, range checks, in-triangle + OR circuit; deterministic triangulation | circuit passes §7.2 unit tests vs. `geo` |
-| **2 — prover crate** | `kairotopos-provider-zk-location` with `ZkLocationSource`, config, tests | `cargo test` green, full gate |
-| **3 — server verifier** | `ZkLocationVerifier` + wire into `PresencePayloadVerifier` evidence re-verification | server rejects forged/replayed proofs |
-| **4 — hardening (later)** | Groth16 (size), larger `n`, batched/recursive verification, key ceremony doc | optional |
+| PLONK over BLS12-381 (`ark-plonk`) | **Groth16 over BLS12-381** (`ark-groth16`) | `ark-plonk` is not published on crates.io |
+| Universal SRS (powers-of-tau) | **Circuit-specific trusted setup** | Groth16 is per-circuit; the fixed-shape circuit gives one key for all polygons ≤ 64 |
+| Triangulate then OR over triangles | **Secret triangle selector + 64-to-1 multiplexer** | keeps the circuit at ~660 constraints, constant in `n` |
+| `base_confidence = 0.9` | **`base_confidence = 0.45`** (`MAX_BASE_CONFIDENCE`) | self-asserted witness must not pass the default `0.5` threshold alone |
+| Server verifier in `kairotopos-verifier` | `ZkLocationVerifier` in the **provider crate**, implementing core `EvidenceVerifier` | avoids a server→provider dependency cycle; injected via `ServerVerifier` hooks |
 
-**Design fork to record:** ZK-location may ultimately serve better as a
-*privacy transform over GNSS evidence* (a "privacy-preserving GNSS") than as a
-standalone presence factor. The MVP keeps it a standalone provider so the
-`*Source`/policy machinery stays uniform, but §1's honesty caveat is the reason
-it must always be fused with challenge-response.
+---
+
+## 10. Security caveats
+
+1. **Honesty of `P` is not established** (see §1.2). Always fuse with a
+   challenge-response modality.
+2. **Trusted setup.** A compromised Groth16 setup forges proofs. `setup` /
+   `setup_with_seed` are dev-only; production must run a ceremony, persist and
+   custody the keys, and load them with `from_keys` / `from_verifying_key_bytes`.
+3. **Server must re-verify.** A client-side "proof generated ⇒ confidence" is
+   meaningless without `ZkLocationVerifier`.
+4. **Polygon validity is a soundness precondition.** Self-intersecting /
+   degenerate polygons are rejected on both sides; both sides derive the
+   triangle table with the same deterministic code.
+5. **Field wraparound.** The 32-bit range checks + 66-bit bit-decomposition make
+   the edge test exact and wraparound-proof.
+6. **Groth16 proofs are malleable.** A proof can be re-randomized, so proofs do
+   not identify their author and are not linkable; replay resistance comes from
+   the challenge-binding hash `H` being a public input.
+7. **`vk_id → vk` is an operator trust boundary.** The shape check does not bind
+   a `vk_id` to a specific ceremony-generated key; the operator must load the
+   correct key per `vk_id`.
+8. **Mocked witnesses** are rejected before proving; a proof over a mocked point
+   is still a proof over a dishonest point.
+9. **Quantization boundary.** Classification happens on the integer grid; a
+   point within one grid unit of an edge can flip classification. Points exactly
+   on an edge or vertex are classified **inside**.
+
+---
+
+## 11. Verification tests
+
+The integration tests cover the named cases from the original design: honest
+proof, outside point, forged proof, replayed nonce, tampered polygon, on-edge
+point, degenerate polygon, self-intersecting polygon, mocked witness, missing
+polygon, vertex cap, and agreement with `kairotopos-geo::point_in_polygon`.

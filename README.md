@@ -9,11 +9,12 @@ verifying that a *subject is physically present at a given point in space*. It
 fuses heterogeneous hardware and network sensors behind a uniform
 `PresenceProvider` trait and a pluggable **Policy Engine** (Sensor Fusion).
 
-> **Status:** the full provider suite and the FFI domain mapping are implemented
-> and tested; only `provider-zk-location` remains on the
-> [roadmap](#provider-roadmap). Per-provider API details (source traits, config
-> defaults, confidence ceilings, anti-spoof signals) live in
-> [`docs/PROVIDERS.md`](./docs/PROVIDERS.md).
+> **Status:** the full provider suite (including `zk-location`), the FFI domain
+> mapping, and the stateful server-authoritative verifier are implemented and
+> tested. Per-provider API details (source traits, config defaults, confidence
+> ceilings, anti-spoof signals) live in
+> [`docs/PROVIDERS.md`](./docs/PROVIDERS.md); the server model is documented in
+> [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
 
 ## Why Proof of Presence?
 
@@ -76,13 +77,28 @@ flowchart LR
 | [`kairotopos-provider-p2p-witness`](./crates/provider-p2p-witness) | P2P: Ed25519-signed co-presence quorum | ✅ implemented |
 | [`kairotopos-provider-tee-attest`](./crates/provider-tee-attest) | TEE: App Attest / Play Integrity (integrity factor) | ✅ implemented |
 | [`kairotopos-provider-biometric`](./crates/provider-biometric) | Biometric: OS device-ownership factor | ✅ implemented |
-| [`kairotopos-verifier`](./crates/verifier) | Server-side validation of `PresencePayload` and TOTP | ✅ implemented |
+| [`kairotopos-provider-zk-location`](./crates/provider-zk-location) | ZK: Groth16 geofence-membership proof (server re-verified) | ✅ implemented |
+| [`kairotopos-verifier`](./crates/verifier) | Stateful server verifier: challenge store + policy + evidence re-verification | ✅ implemented |
 | [`kairotopos-ffi`](./crates/ffi) | uniffi-rs bindings: full domain mapping + GNSS callback bridge | ✅ implemented |
 
-`kairotopos-ffi` now maps the full core domain (challenge, policy, evidence,
-payload, signing) and adds a GNSS `*Source` callback bridge. See
+`kairotopos-ffi` maps the full core domain (challenge, policy, evidence, payload,
+signing) and adds a GNSS `*Source` callback bridge — see
 [`crates/ffi/README.md`](./crates/ffi/README.md) for the exported operations and
 the JSON encodings (`metadata_json`, `raw_json`, `rule_json`).
+
+`kairotopos-verifier` also ships a **stateful, server-authoritative**
+[`ServerVerifier`](./crates/verifier/src/server.rs): it issues challenges into a
+[`ChallengeStore`](./crates/verifier/src/store.rs) and consumes each nonce exactly
+once (issue → consume), requires the payload's challenge to equal the stored
+record, re-verifies the evidence it can check cryptographically (a provider with
+no registered hook yields `EvidenceVerdict::NotApplicable` and its confidence is
+zeroed fail-closed unless `allow_unverified_hints` opts in), re-evaluates the
+server-side policy from a
+[`PolicyRegistry`](./crates/verifier/src/policy_registry.rs), and rejects
+`degraded` verifications by default. See
+[`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md),
+[`docs/RESEARCH.md`](./docs/RESEARCH.md), and
+[`docs/SECURITY-MODEL.md`](./docs/SECURITY-MODEL.md).
 
 ### Data flow
 
@@ -94,8 +110,10 @@ the JSON encodings (`metadata_json`, `raw_json`, `rule_json`).
    confidence score in `[0, 1]` using `AND`, `OR`, `weighted` and `threshold` rules.
 4. The result is wrapped into a `PresencePayload`, signed with **Ed25519**, and
    sent to the server.
-5. The **server** verifies the signature, freshness, and decision via
-   `kairotopos-verifier`.
+5. The **server** re-verifies authoritatively via the stateful
+   `kairotopos-verifier::ServerVerifier` (signature → stored-challenge lookup →
+   single-use nonce consume → audience/subject/action/policy binding → evidence
+   re-verification → server-side policy re-evaluation).
 
 ## Quick start
 
@@ -230,8 +248,7 @@ and marks the result as `degraded`.
 
 ## Provider roadmap
 
-Legend: ✅ implemented · ⬜ planned. Every provider is implemented except
-`zk-location`.
+Legend: ✅ implemented. Every provider in the roadmap is implemented.
 
 ### 1. Radiofrequency & Network
 
@@ -261,7 +278,7 @@ Legend: ✅ implemented · ⬜ planned. Every provider is implemented except
 - `provider-p2p-witness` — mutual crypto presence proof from nearby trusted devices. ✅
 - `provider-tee-attest` — Apple App Attest / Google Play Integrity attestation. ✅
 - `provider-biometric` — local device ownership via fingerprint/FaceID. ✅
-- `provider-zk-location` — zero-knowledge proof of being inside a polygon without revealing coordinates. ⬜
+- `provider-zk-location` — zero-knowledge proof of being inside a polygon without revealing coordinates. ✅
 
 ## Repository layout
 
@@ -291,7 +308,7 @@ kairotopos/
     ├── provider-p2p-witness/
     ├── provider-tee-attest/
     ├── provider-biometric/
-    ├── provider-zk-location/  # placeholder (planned)
+    ├── provider-zk-location/  # Groth16 geofence proof
     ├── verifier/            # server-side validation
     └── ffi/                 # uniffi-rs bindings
 ```

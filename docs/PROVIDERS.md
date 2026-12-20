@@ -1,10 +1,13 @@
 # Providers — API reference
 
-Reference for every implemented presence provider. The architecture behind each
-provider (the `*Source` injection seam, the confidence model, the FFI-mappable
-struct rules) lives in [`ARCHITECTURE.md`](../ARCHITECTURE.md); the build order
-lives in [`PLANNING.md`](../PLANNING.md). Only `provider-zk-location` is still
-planned.
+Reference for every implemented presence provider (including `zk-location`).
+The architecture behind each provider (the `*Source` injection seam, the
+confidence model, the FFI-mappable struct rules) lives in
+[`ARCHITECTURE.md`](../ARCHITECTURE.md); the build order lives in
+[`PLANNING.md`](../PLANNING.md). Server-side evidence re-verification and the
+stateful verifier are covered in
+[`SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md); see also
+[`RESEARCH.md`](./RESEARCH.md) and [`SECURITY-MODEL.md`](./SECURITY-MODEL.md).
 
 All providers implement the same contract from `kairotopos-core`:
 
@@ -50,10 +53,25 @@ ceiling; self-asserted sensor claims are capped well below `1.0` by design.
 | `p2p-witness` | challenge-response (quorum) | `base_confidence = 0.85` |
 | `tee-attest` | integrity factor | `base_confidence = 0.0` (hard cap `0.49`) |
 | `biometric` | device ownership | `base_confidence = 0.45` |
+| `zk-location` | self-asserted geofence membership | `base_confidence = 0.45` (server re-verified) |
 
 Every `*ProviderConfig` implements `Default` plus `validate()`; `with_config`
 sanitizes invalid fields to safe defaults, so a provider can never emit
 non-finite or out-of-range confidence.
+
+### Server-side re-verification (authoritative)
+
+The client's per-provider evidence (confidence, scores, flags) is advisory. The
+stateful [`ServerVerifier`](../crates/verifier/src/server.rs) is authoritative:
+it issues challenges into a [`ChallengeStore`](../crates/verifier/src/store.rs)
+and consumes each nonce exactly once (issue → consume), requires the payload's
+challenge to equal the stored record, re-verifies the evidence it can check
+cryptographically (a provider with no registered hook yields
+`EvidenceVerdict::NotApplicable` and its confidence is zeroed fail-closed unless
+`allow_unverified_hints` opts in), re-evaluates the policy from a
+[`PolicyRegistry`](../crates/verifier/src/policy_registry.rs), and rejects
+`degraded` verifications by default. See
+[`SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md).
 
 ---
 
@@ -292,6 +310,27 @@ factor.
 - **Anti-spoof**: `replay_detected: Some(true)` + `timestamp_delta_ms` on a
   stale result; `timestamp_delta_ms` on a future-timestamped result. No nonce
   binding (the spec-level `BiometricResult` carries no nonce/signature).
+
+### `zk-location` — `kairotopos-provider-zk-location`
+
+Zero-knowledge geofence-membership proof (Groth16 over BLS12-381). Proves a
+point is inside a polygon without revealing it; the witness is self-asserted, so
+the proof must be server re-verified and fused with a challenge-response factor.
+
+- **Source**: `ZkLocationSource` — `honest_location()`, `witness()` (a thin
+  adapter over `GnssSource`, forwarding `is_mocked` / accuracy).
+- **Config**: `coordinate_scale` `100` (cm), `max_polygon_vertices` `64`,
+  `base_confidence` `0.45` (hard cap `MAX_BASE_CONFIDENCE`), `vk_id`
+  `"zk-loc-v1"`, `prover_threads` `1`, `max_horizontal_accuracy_m` `50.0`.
+- **Confidence**: `base_confidence` (`0.45`) on a valid proof. Proof is 192
+  bytes compressed; the fixed-shape circuit has 660 R1CS constraints and 386
+  public inputs (~190 ms prove / ~75 ms verify, debug).
+- **Anti-spoof**: `mock_location_detected: Some(true)` on a mocked witness
+  (rejected before proving); membership rejections carry
+  `raw["rejection_reason"]`. The challenge-binding hash `H` is a public input,
+  so a proof cannot be replayed against another challenge. Server-side
+  [`ZkLocationVerifier`](../crates/provider-zk-location/src/verifier.rs)
+  implements `EvidenceVerifier`. See [`ZK-LOCATION.md`](./ZK-LOCATION.md).
 
 ---
 
