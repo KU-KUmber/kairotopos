@@ -23,6 +23,7 @@ use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
 use rsa::RsaPublicKey;
 use serde::Deserialize;
 use sha2::Sha256;
+use x509_parser::extensions::ParsedExtension;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// Apple App Attest nonce extension OID (`1.2.840.113635.100.8.2`).
@@ -223,6 +224,20 @@ pub fn verify_cert_chain_at(x5c: &[Vec<u8>], roots: &[Vec<u8>], now_ms: u64) -> 
         }
     }
 
+    // Every intermediate (anything after the leaf in x5c) must be a CA
+    // certificate and, when a keyUsage extension is present, be allowed to
+    // sign certificates. The pinned root is trusted as-is.
+    for (index, der) in x5c.iter().enumerate().skip(1) {
+        let (_, cert) =
+            X509Certificate::from_der(der).map_err(|e| format!("chain certificate DER: {e}"))?;
+        if !cert_is_ca(&cert) {
+            return Err(format!("x5c[{index}] is not a CA certificate"));
+        }
+        if !cert_may_sign_certificates(&cert) {
+            return Err(format!("x5c[{index}] keyUsage does not allow keyCertSign"));
+        }
+    }
+
     for window in x5c.windows(2) {
         verify_cert_signature(&window[0], &window[1])?;
     }
@@ -243,6 +258,30 @@ fn cert_time_valid(cert: &X509Certificate<'_>, now_ms: u64) -> bool {
     let now_sec = (now_ms / 1000) as i64;
     let validity = cert.validity();
     now_sec >= validity.not_before.timestamp() && now_sec <= validity.not_after.timestamp()
+}
+
+/// Whether the certificate carries `basicConstraints: CA=true` (RFC 5280
+/// §4.2.1.9). A missing basicConstraints extension means CA=false.
+fn cert_is_ca(cert: &X509Certificate<'_>) -> bool {
+    cert.extensions().iter().any(|ext| {
+        matches!(
+            ext.parsed_extension(),
+            ParsedExtension::BasicConstraints(bc) if bc.ca
+        )
+    })
+}
+
+/// Whether the certificate's `keyUsage` extension (when present) allows
+/// `keyCertSign` (RFC 5280 §4.2.1.3). Absent keyUsage imposes no restriction.
+fn cert_may_sign_certificates(cert: &X509Certificate<'_>) -> bool {
+    for ext in cert.extensions() {
+        if let ParsedExtension::KeyUsage(ku) = ext.parsed_extension() {
+            if !ku.key_cert_sign() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Verify `child`'s certificate signature using `issuer`'s public key.

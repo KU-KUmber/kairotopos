@@ -299,15 +299,18 @@ impl JwksProvider for CachingJwks {
             let state = self.lock_state();
             if let Some(last) = state.last_refresh_ms {
                 if now >= last && now.saturating_sub(last) < self.min_refresh_interval_ms {
-                    // Rate-limited: answer from the current snapshot (the caller
-                    // still fails closed if the unknown kid is not in it).
-                    return match state.keys.clone() {
-                        Some(keys) => Ok(keys),
-                        None => Err(
-                            "Play Integrity JWKS refresh is rate-limited and no key set is cached"
-                                .to_string(),
-                        ),
-                    };
+                    // Rate-limited: answer only from a still-fresh snapshot (the
+                    // caller still fails closed if the unknown kid is not in it);
+                    // an expired snapshot is never served.
+                    if Self::is_fresh(&state, now, self.ttl_ms) {
+                        if let Some(keys) = state.keys.clone() {
+                            return Ok(keys);
+                        }
+                    }
+                    return Err(
+                        "Play Integrity JWKS refresh is rate-limited and no fresh key set is cached"
+                            .to_string(),
+                    );
                 }
             }
         }

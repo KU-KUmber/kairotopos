@@ -384,3 +384,115 @@ fn policy_hash_binds_privacy_profile() {
     // resolve_profile defaults None → Minimal.
     assert_eq!(resolve_profile(None), PrivacyProfile::Minimal);
 }
+
+#[test]
+fn require_distance_bounded_changes_policy_hash() {
+    let base = || Policy {
+        id: "p".to_string(),
+        rule: Rule::provider("gnss"),
+        threshold: Some(0.5),
+        fallbacks: vec![],
+        min_contributors: None,
+        privacy_profile: None,
+        require_distance_bounded: false,
+    };
+    let gated = Policy {
+        require_distance_bounded: true,
+        ..base()
+    };
+    assert_ne!(policy_hash(&gated).unwrap(), policy_hash(&base()).unwrap());
+}
+
+#[test]
+fn unknown_provider_field_defaults_to_drop() {
+    // A field a future provider adds without updating the table is dropped
+    // under Minimal (default-deny), kept from Standard up.
+    let ev = evidence("future-provider", raw(&[("secret_blob", Value::from("x"))]));
+    assert!(!kept(
+        &redact_evidence(&ev, PrivacyProfile::Minimal),
+        "secret_blob"
+    ));
+    assert!(kept(
+        &redact_evidence(&ev, PrivacyProfile::Standard),
+        "secret_blob"
+    ));
+    assert!(kept(
+        &redact_evidence(&ev, PrivacyProfile::Audit),
+        "secret_blob"
+    ));
+    // Defensive: precise coordinates are dropped even though no bundled
+    // provider emits them into raw.
+    let gnss = evidence(
+        "gnss",
+        raw(&[
+            ("latitude", Value::from(55.75)),
+            ("longitude", Value::from(37.62)),
+            ("accuracy_m", Value::from(5.0)),
+        ]),
+    );
+    let redacted = redact_evidence(&gnss, PrivacyProfile::Minimal);
+    assert!(!kept(&redacted, "latitude"));
+    assert!(!kept(&redacted, "longitude"));
+    // "accuracy_m" is not on the allowlist either → default-deny.
+    assert!(!kept(&redacted, "accuracy_m"));
+}
+
+#[test]
+fn standard_keeps_coarse_and_unknown_fields_but_drops_precise_identifiers() {
+    let ip = evidence(
+        "ip-net",
+        raw(&[
+            ("source_ip", Value::from("10.0.0.1")),
+            ("asn", Value::from(64512)),
+            ("future_metric", Value::from(7)),
+        ]),
+    );
+    let r = redact_evidence(&ip, PrivacyProfile::Standard);
+    assert!(!kept(&r, "source_ip"));
+    assert!(kept(&r, "asn"));
+    assert!(kept(&r, "future_metric"));
+
+    let cv = evidence(
+        "cv",
+        raw(&[
+            ("bbox", Value::from(vec![1, 2, 3, 4])),
+            ("vps_position", Value::from("x")),
+        ]),
+    );
+    let rc = redact_evidence(&cv, PrivacyProfile::Standard);
+    assert!(kept(&rc, "bbox"));
+    assert!(kept(&rc, "vps_position"));
+}
+
+#[test]
+fn redact_evidence_without_raw_is_identity() {
+    let mut ev = evidence("gnss", BTreeMap::new());
+    ev.raw = None;
+    let redacted = redact_evidence(&ev, PrivacyProfile::Minimal);
+    assert_eq!(redacted, ev);
+}
+
+#[test]
+fn redact_contributions_skips_none_evidence() {
+    let mut result = EvaluationResult {
+        policy_id: "p".to_string(),
+        decision: PresenceDecision::Accepted,
+        confidence: 0.5,
+        threshold: 0.5,
+        contributions: vec![Contribution {
+            provider_id: "gnss".to_string(),
+            weight: 1.0,
+            confidence: 0.0,
+            evidence: None,
+            skipped_reason: Some("skipped".to_string()),
+        }],
+        degraded: false,
+        reason: String::new(),
+    };
+    redact_contributions(&mut result, PrivacyProfile::Minimal);
+    assert!(result.contributions[0].evidence.is_none());
+    assert_eq!(
+        result.contributions[0].skipped_reason.as_deref(),
+        Some("skipped")
+    );
+}

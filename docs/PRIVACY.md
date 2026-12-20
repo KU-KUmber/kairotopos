@@ -56,8 +56,10 @@ client via `challenge.metadata["policy_id"]`, see
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyProfile {
-    /// Strip every field with no cryptographic purpose; keep only what a wired
-    /// server re-verification hook needs + non-identifying summaries. DEFAULT.
+    /// Strip every field with no cryptographic purpose. Default-deny: keep only
+    /// what a wired server re-verification hook needs + explicitly allow-listed
+    /// non-identifying summaries; anything else (including unknown fields) is
+    /// dropped. DEFAULT.
     Minimal,
     /// Keep coarse/derived fields (ASN, distances, counters, scores) but still
     /// drop precise identifiers (IP, cell id, UID, peer id).
@@ -86,6 +88,17 @@ A pure transform over `PresenceEvidence.raw` keyed by `(provider_id, field)`:
 | `sdm_mac`, `read_counter` (+`uid_hex` **if** SDM hook wired) | **keep** | keep | keep | hook-required (SDM MAC covers UID‖counter) |
 | `bbox`, `liveness_score`, `cosine_similarity`, `vps_map_id` | drop | keep | keep | biometric-adjacent; no hook |
 | counts, booleans, distances, `snr_db`, `rtt_*`, `timing_advance` | keep | keep | keep | non-identifying summary |
+| any unknown / unclassified field | **drop** | keep | keep | **default-deny** under `Minimal` |
+
+`Minimal` is **default-deny**: the table is an allow-list. Only hook-required
+fields and the explicitly allow-listed non-identifying summaries
+(`SAFE_SUMMARY_FIELDS` in `crates/core/src/privacy.rs`) survive; any field that
+is not classified — e.g. a new field added by a future provider without
+updating the table — is **dropped**. `Standard` drops only the precise
+identifiers (and keeps coarse/derived and unknown fields); `Audit` keeps
+everything. Precise coordinates (`latitude`, `longitude`, `altitude_m`, …) are
+classified defensively as precise identifiers even though the bundled providers
+do not emit them into `raw`.
 
 ### 2.2 What always remains (for audit)
 

@@ -101,3 +101,49 @@ fn appattest_chain_forged_rsa_signature_rejected() {
     // No pinned root → fail closed.
     assert!(verify_cert_chain(std::slice::from_ref(&leaf_der), &[]).is_err());
 }
+
+/// Build an RSA-signed certificate using the leaf profile (CA=false), with an
+/// explicit issuer name and subject name. Returns the DER and its signing key.
+fn build_rsa_leaf_profile(
+    issuer: &Name,
+    subject: &str,
+    signer: &SigningKey<Sha256>,
+) -> (Vec<u8>, SigningKey<Sha256>) {
+    let leaf_signer = rsa_signer();
+    let serial = SerialNumber::from(3u32);
+    let validity = Validity::from_now(Duration::from_secs(3600)).unwrap();
+    let public_key = spki_of_rsa(&leaf_signer);
+    let profile = Profile::Leaf {
+        issuer: issuer.clone(),
+        enable_key_agreement: false,
+        enable_key_encipherment: false,
+    };
+    let builder = CertificateBuilder::new(
+        profile,
+        serial,
+        validity,
+        Name::from_str(subject).unwrap(),
+        public_key,
+        signer,
+    )
+    .unwrap();
+    let cert = builder.build::<rsa::pkcs1v15::Signature>().unwrap();
+    (cert.to_der().unwrap(), leaf_signer)
+}
+
+#[test]
+fn non_ca_intermediate_is_rejected() {
+    let (root_der, root_signer) = build_rsa_root();
+    // "Intermediate" is issued by the root but built with the leaf profile
+    // (basicConstraints CA=false).
+    let (fake_intermediate_der, fake_intermediate_signer) =
+        build_rsa_leaf_profile(&root_name(), "CN=Not A CA,O=Test,C=US", &root_signer);
+    let (leaf_der, _) = build_rsa_leaf_profile(
+        &Name::from_str("CN=Not A CA,O=Test,C=US").unwrap(),
+        "CN=leaf,O=Test,C=US",
+        &fake_intermediate_signer,
+    );
+    // Chain anchors to the pinned root, but x5c[1] is not a CA → reject.
+    let err = verify_cert_chain(&[leaf_der, fake_intermediate_der], &[root_der]).unwrap_err();
+    assert!(err.contains("not a CA"), "{err}");
+}

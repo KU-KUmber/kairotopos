@@ -474,3 +474,27 @@ fn static_jwks_verifies_es256_and_rs256_keys() {
         &rsa_only_wrong_alg.verify_response(&rsa_jws, REQUEST_HASH)
     ));
 }
+
+#[test]
+fn rate_limited_refresh_does_not_serve_expired_snapshot() {
+    let (_key_a, pub_a) = key_pair();
+    let harness = JwksHarness::new(Ok(GoogleKeySet::new().with_p256_key("kid-a", pub_a)));
+    // Short TTL (10 s), long refresh cooldown (60 s).
+    let jwks = harness.provider(10_000, 60_000);
+
+    // Initial fill: fetch #1, snapshot stored at t0.
+    assert_eq!(jwks.current_keys().unwrap().len(), 1);
+    assert_eq!(harness.fetches(), 1);
+
+    // A forced refresh inside the cooldown is allowed once (fetch #2) and
+    // records last_refresh_ms = t0.
+    assert_eq!(jwks.refresh_keys().unwrap().len(), 1);
+    assert_eq!(harness.fetches(), 2);
+
+    // Advance past the TTL but still inside the 60 s refresh cooldown.
+    harness.advance(20_000);
+    // The rate-limited refresh must NOT serve the expired snapshot.
+    let err = jwks.refresh_keys().unwrap_err();
+    assert!(err.contains("rate-limited"), "{err}");
+    assert_eq!(harness.fetches(), 2);
+}
