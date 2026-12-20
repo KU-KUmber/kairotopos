@@ -154,7 +154,9 @@ fn accepts_secure_range_within_threshold_with_high_confidence() {
     assert_eq!(evidence.collected_at, NOW_MS);
     assert!((evidence.confidence - 0.95).abs() < 1e-9);
     assert!(evidence.confidence > 0.9);
-    assert!(evidence.anti_spoof.is_none());
+    let signals = evidence.anti_spoof.as_ref().expect("distance-bound signal");
+    assert_eq!(signals.distance_bounded, Some(true));
+    assert_eq!(signals.relay_detected, Some(false));
 
     let raw = raw(&evidence);
     assert_eq!(raw["peer_id"], Value::String("tag-1".to_string()));
@@ -442,7 +444,9 @@ fn insecure_mode_uses_range_once_and_discounts_confidence() {
     assert!(evidence.confidence <= 0.45);
     assert!(evidence.confidence < 0.95);
     assert!(evidence.confidence.is_finite());
-    assert!(evidence.anti_spoof.is_none());
+    let signals = evidence.anti_spoof.as_ref().expect("insecure signal");
+    assert_eq!(signals.distance_bounded, Some(false));
+    assert_eq!(signals.relay_detected, Some(false));
     assert_eq!(raw(&evidence)["session_token_present"], Value::Bool(false));
 
     let calls = mock.calls.lock().unwrap();

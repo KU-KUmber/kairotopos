@@ -503,7 +503,12 @@ impl CvPresenceProvider {
             collected_at,
             self.config.base_confidence,
             Some(raw),
-            None,
+            Some(AntiSpoofSignals {
+                // The liveness gate passed; this is still a client-computed
+                // PAD score, not a certified verdict.
+                liveness_passed: Some(true),
+                ..AntiSpoofSignals::default()
+            }),
         )
     }
 }
@@ -592,6 +597,7 @@ impl PresenceProvider for CvPresenceProvider {
                 REASON_LIVENESS_BELOW_THRESHOLD,
                 Some(AntiSpoofSignals {
                     replay_detected: Some(true),
+                    liveness_passed: Some(false),
                     ..AntiSpoofSignals::default()
                 }),
             ));

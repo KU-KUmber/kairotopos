@@ -132,7 +132,12 @@ fn matching_nonce_is_accepted_with_expected_evidence() {
     assert_eq!(evidence.confidence, DEFAULT_BASE_CONFIDENCE);
     assert_eq!(evidence.confidence, 0.0);
     assert!(evidence.confidence < 0.5);
-    assert!(evidence.anti_spoof.is_none());
+    // The client never verifies its own attestation: this is a server-side
+    // verdict, recorded here as `false`.
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().attestation_verified,
+        Some(false)
+    );
 
     // The raw map preserves the attestation material for server-side verdict
     // verification, with the assertion base64url (no padding) encoded.
@@ -359,7 +364,10 @@ fn age_boundary_is_inclusive() {
         raw_u64(&evidence, "age_ms"),
         Some(DEFAULT_MAX_ATTESTATION_AGE_MS)
     );
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().attestation_verified,
+        Some(false)
+    );
 }
 
 #[test]
@@ -417,7 +425,10 @@ fn small_future_clock_skew_is_tolerated() {
     let evidence = provider(&source, NOW_MS).verify(&ch).unwrap();
 
     assert_eq!(evidence.confidence, DEFAULT_BASE_CONFIDENCE);
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().attestation_verified,
+        Some(false)
+    );
 }
 
 #[test]

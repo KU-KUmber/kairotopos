@@ -61,6 +61,7 @@ fn reference_payload() -> PresencePayload {
                         velocity_anomaly: None,
                         replay_detected: None,
                         timestamp_delta_ms: Some(12),
+                        ..AntiSpoofSignals::default()
                     }),
                 }),
                 skipped_reason: None,

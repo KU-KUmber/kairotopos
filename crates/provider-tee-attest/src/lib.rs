@@ -537,12 +537,20 @@ impl PresenceProvider for TeeAttestProvider {
         // Accepted: integrity is a binary signal here, reported at the
         // configured ceiling. `base_confidence` is sanitized to [0, 0.49], so a
         // single attestation can never satisfy the default 0.5 policy threshold.
+        //
+        // `attestation_verified = Some(false)` records that the *client* has not
+        // cryptographically verified the assertion — full App Attest / Play
+        // Integrity verification is server-side (P0-2). The authoritative
+        // `attestation_verified = true` is set by the server verifier.
         Ok(self.evidence(
             challenge,
             now_ms,
             self.config.base_confidence,
             Some(attestation_raw(&result, now_ms)),
-            None,
+            Some(AntiSpoofSignals {
+                attestation_verified: Some(false),
+                ..AntiSpoofSignals::default()
+            }),
         ))
     }
 }

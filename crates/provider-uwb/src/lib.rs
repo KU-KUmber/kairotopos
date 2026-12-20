@@ -450,7 +450,13 @@ impl UwbPresenceProvider {
             now_ms,
             confidence.clamp(0.0, 1.0),
             Some(raw),
-            None,
+            Some(AntiSpoofSignals {
+                // A secure session proves a distance bound (anti-relay); an
+                // insecure range is a raw, relayable estimate.
+                distance_bounded: Some(range.has_secure_session()),
+                relay_detected: Some(false),
+                ..AntiSpoofSignals::default()
+            }),
         )
     }
 }

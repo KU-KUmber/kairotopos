@@ -401,6 +401,11 @@ pub struct AntiSpoofSignals {
     pub mock_location_detected: Option<bool>,
     pub velocity_anomaly: Option<bool>,
     pub replay_detected: Option<bool>,
+    pub relay_detected: Option<bool>,
+    pub distance_bounded: Option<bool>,
+    pub attestation_verified: Option<bool>,
+    pub liveness_passed: Option<bool>,
+    pub injection_detected: Option<bool>,
     pub timestamp_delta_ms: Option<i64>,
 }
 
@@ -411,6 +416,11 @@ impl AntiSpoofSignals {
             mock_location_detected: self.mock_location_detected,
             velocity_anomaly: self.velocity_anomaly,
             replay_detected: self.replay_detected,
+            relay_detected: self.relay_detected,
+            distance_bounded: self.distance_bounded,
+            attestation_verified: self.attestation_verified,
+            liveness_passed: self.liveness_passed,
+            injection_detected: self.injection_detected,
             timestamp_delta_ms: self.timestamp_delta_ms,
         }
     }
@@ -421,6 +431,11 @@ impl AntiSpoofSignals {
             mock_location_detected: signals.mock_location_detected,
             velocity_anomaly: signals.velocity_anomaly,
             replay_detected: signals.replay_detected,
+            relay_detected: signals.relay_detected,
+            distance_bounded: signals.distance_bounded,
+            attestation_verified: signals.attestation_verified,
+            liveness_passed: signals.liveness_passed,
+            injection_detected: signals.injection_detected,
             timestamp_delta_ms: signals.timestamp_delta_ms,
         }
     }

@@ -62,6 +62,7 @@ fn make_evidence(
             velocity_anomaly: None,
             replay_detected: None,
             timestamp_delta_ms: Some(12),
+            ..AntiSpoofSignals::default()
         }),
     }
 }
@@ -1190,9 +1191,9 @@ fn gnss_callback_bridge_runs_the_provider_over_a_native_source() {
     assert_eq!(evidence.challenge_id, challenge.id);
     assert_eq!(evidence.nonce, challenge.nonce);
     assert_eq!(evidence.collected_at, NOW);
-    // Confidence = base 0.9 * accuracy factor (1 - 5/50) * satellite factor (8/8) = 0.81.
+    // Confidence = base 0.45 * accuracy factor (1 - 5/50) * satellite factor (8/8) = 0.405.
     assert!(
-        (evidence.confidence - 0.81).abs() < 1e-9,
+        (evidence.confidence - 0.405).abs() < 1e-9,
         "unexpected confidence {}",
         evidence.confidence
     );

@@ -287,7 +287,10 @@ fn accepts_matching_embedding_and_binds_evidence_to_the_challenge() {
     // `collected_at` is the provider clock, not the capture timestamp.
     assert_eq!(evidence.collected_at, NOW_MS);
     assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().liveness_passed,
+        Some(true)
+    );
     assert!(
         evidence.confidence < 1.0,
         "the default cap stays below full proof"
@@ -446,7 +449,10 @@ fn liveness_threshold_is_inclusive() {
     );
     let evidence = provider.verify(&challenge()).unwrap();
     assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().liveness_passed,
+        Some(true)
+    );
 
     // A configured threshold of 0.5: 0.5 passes, 0.499 fails.
     let mut config_05 = good_config();
@@ -510,7 +516,10 @@ fn capture_at_max_age_boundary_is_accepted() {
     let (provider, _) = provider_for(boundary, good_config());
     let evidence = provider.verify(&challenge()).unwrap();
     assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().liveness_passed,
+        Some(true)
+    );
 }
 
 // ---------------------------------------------------------------------------

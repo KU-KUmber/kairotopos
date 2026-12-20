@@ -81,7 +81,10 @@ pub struct GnssProviderConfig {
     pub max_fix_age_ms: u64,
     /// Trailing window used for velocity analysis (ms). Must be > 0.
     pub velocity_window_ms: u64,
-    /// Upper confidence bound for a clean fix (GNSS is never full proof). Must be within [0, 1].
+    /// Upper confidence bound for a clean fix. Default `0.45`: a GNSS fix is a
+    /// self-asserted, trivially spoofable coordinate (the OS mock flag is a
+    /// speed bump), so it must not reach the default `0.5` policy threshold on
+    /// its own. Must be within [0, 1].
     pub base_confidence: f64,
 }
 
@@ -93,7 +96,7 @@ impl Default for GnssProviderConfig {
             max_horizontal_accuracy_m: 50.0,
             max_fix_age_ms: 30_000,
             velocity_window_ms: 10_000,
-            base_confidence: 0.9,
+            base_confidence: 0.45,
         }
     }
 }

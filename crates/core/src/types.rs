@@ -94,14 +94,46 @@ pub struct PresenceChallenge {
 }
 
 /// Anti-spoofing signals a provider MAY attach to its evidence.
+///
+/// These are **client hints**, computed by the untrusted device and carried for
+/// audit. The authoritative server-side appraisal is performed by an
+/// [`crate::EvidenceVerifier`] / the `ServerVerifier` (`kairotopos-verifier`),
+/// which re-verifies the evidence and re-evaluates the policy; these flags are
+/// never the basis of an accept on their own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AntiSpoofSignals {
+    /// OS-reported mock-location flag. A speed bump, not a control: root tooling
+    /// can spoof this on Android and iOS has been reported unreliable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mock_location_detected: Option<bool>,
+    /// A velocity/trajectory sanity check failed (teleportation). Not an
+    /// anti-spoof signal by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub velocity_anomaly: Option<bool>,
+    /// A replayed or rebindable challenge-response was detected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_detected: Option<bool>,
+    /// A relay attack was detected/blocked (e.g. by secure ranging).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_detected: Option<bool>,
+    /// Whether the measurement is cryptographically distance-bounded (e.g. a
+    /// secure ranging session). `Some(false)` means the distance is a raw,
+    /// relayable estimate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_bounded: Option<bool>,
+    /// Whether the platform attestation was cryptographically verified. The
+    /// client never verifies its own attestation, so this is `Some(false)`
+    /// client-side; the server sets the authoritative verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attestation_verified: Option<bool>,
+    /// Whether the liveness / presentation-attack-detection (PAD) check passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liveness_passed: Option<bool>,
+    /// Whether an injection attack (virtual camera / capture-pipeline tamper)
+    /// was detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub injection_detected: Option<bool>,
+    /// Observed latency vs expected, in milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_delta_ms: Option<i64>,
 }
