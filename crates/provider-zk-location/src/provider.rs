@@ -17,7 +17,10 @@
 //! policy engine's default `0.5` threshold — and zk-location must be fused
 //! with a challenge-response modality in a `Policy`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use serde_json::Value;
 
 use kairotopos_core::challenge::system_time_ms;
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
@@ -27,7 +30,7 @@ use kairotopos_core::types::{
 use kairotopos_core::Result;
 
 use crate::binding::challenge_binding_hash;
-use crate::polygon::{MAX_COORDINATE_SCALE, MAX_POLYGON_VERTICES};
+use crate::polygon::{quantize_polygon, MAX_COORDINATE_SCALE, MAX_POLYGON_VERTICES};
 use crate::proof::{validate_vk_id, ZkCircuitParams, ZkProver};
 
 /// Stable provider id, referenced by `Rule::provider("zk-location")`.
@@ -299,7 +302,7 @@ impl ZkLocationPresenceProvider {
         challenge: &PresenceChallenge,
         collected_at: u64,
         confidence: f64,
-        raw: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+        raw: Option<BTreeMap<String, Value>>,
         anti_spoof: Option<AntiSpoofSignals>,
     ) -> PresenceEvidence {
         PresenceEvidence {
@@ -340,9 +343,11 @@ impl PresenceProvider for ZkLocationPresenceProvider {
     /// Produce zk-location evidence for `challenge`.
     ///
     /// Fixed check order (structural → polygon → witness → mock flag →
-    /// accuracy → prove). Every verification rejection is
-    /// `Ok(evidence { confidence: 0.0, .. })`; `Err` is reserved for an
-    /// operational failure of the source's own read.
+    /// accuracy → membership → prove). A **legitimate** rejection (invalid
+    /// polygon, witness outside the polygon / grid) is `Ok(evidence {
+    /// confidence: 0.0, raw: Some({ "rejection_reason": .. }) })`. `Err` is
+    /// reserved for an operational failure: the source's own read, or a
+    /// proving/serialization failure inside [`ZkProver::prove`].
     fn verify(&self, challenge: &PresenceChallenge) -> Result<PresenceEvidence> {
         let now_ms = self.now()?;
 
@@ -394,20 +399,75 @@ impl PresenceProvider for ZkLocationPresenceProvider {
             }
         }
 
-        // 7. Prove membership bound to this exact challenge. The prover
-        //    validates/simple-checks/triangulates the polygon, checks the
-        //    witness is inside and refuses to prove otherwise. Any failure
-        //    (invalid polygon, outside point, proving error) fails closed.
-        let nonce_hash = challenge_binding_hash(challenge);
-        match self.prover.prove(&point, polygon, &nonce_hash) {
-            Ok(proof) => Ok(self.evidence(
+        // 7. Membership pre-flight: validate/quantize the polygon and check the
+        //    witness is inside. These are legitimate rejections, reported as
+        //    `Ok(0.0)` with a `rejection_reason` — distinct from an operational
+        //    proving failure (step 8), which propagates as `Err`.
+        let quantized = match quantize_polygon(
+            polygon,
+            self.config.coordinate_scale,
+            self.config.max_polygon_vertices,
+        ) {
+            Ok(quantized) => quantized,
+            Err(_) => {
+                return Ok(self.evidence(
+                    challenge,
+                    now_ms,
+                    0.0,
+                    Some(rejection_raw("invalid_polygon")),
+                    None,
+                ));
+            }
+        };
+        let Some(grid) = quantized.quantize(&point) else {
+            return Ok(self.evidence(
                 challenge,
                 now_ms,
-                self.config.base_confidence,
-                Some(proof.to_raw()),
+                0.0,
+                Some(rejection_raw("witness_not_finite")),
                 None,
-            )),
-            Err(_) => Ok(self.evidence(challenge, now_ms, 0.0, None, None)),
+            ));
+        };
+        if !grid.in_circuit_range() {
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(rejection_raw("witness_outside_grid_range")),
+                None,
+            ));
         }
+        if !quantized.contains_grid(grid) {
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(rejection_raw("witness_outside_polygon")),
+                None,
+            ));
+        }
+
+        // 8. Prove membership bound to this exact challenge. The membership and
+        //    polygon checks above already passed, so any `prove` error here is
+        //    an operational failure (proving/serialization) and propagates.
+        let nonce_hash = challenge_binding_hash(challenge);
+        let proof = self.prover.prove(&point, polygon, &nonce_hash)?;
+        Ok(self.evidence(
+            challenge,
+            now_ms,
+            self.config.base_confidence,
+            Some(proof.to_raw()),
+            None,
+        ))
     }
+}
+
+/// Build the `raw` map for a legitimate membership rejection.
+fn rejection_raw(reason: &str) -> BTreeMap<String, Value> {
+    let mut raw = BTreeMap::new();
+    raw.insert(
+        "rejection_reason".to_string(),
+        Value::String(reason.to_string()),
+    );
+    raw
 }

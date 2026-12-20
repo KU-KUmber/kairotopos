@@ -11,16 +11,26 @@ use common::*;
 use kairotopos_core::policy::{Policy, PolicyEngine, Rule};
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::{
-    EvidenceKind, GeoHint, GeoPoint, PresenceChallenge, PresenceDecision,
+    EvidenceKind, GeoHint, GeoPoint, PresenceChallenge, PresenceDecision, PresenceEvidence,
 };
 use kairotopos_core::Result;
 use kairotopos_provider_zk_location::*;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
+use serde_json::Value;
 
 // The confidence cap is a hard requirement, not a tunable: a self-declared
 // witness must never reach the policy engine's default 0.5 threshold alone.
 const _: () = assert!(MAX_BASE_CONFIDENCE <= 0.45);
+
+/// Read the machine-readable rejection reason from an evidence's `raw` map.
+fn rejection_reason(evidence: &PresenceEvidence) -> Option<&str> {
+    evidence
+        .raw
+        .as_ref()
+        .and_then(|raw| raw.get("rejection_reason"))
+        .and_then(Value::as_str)
+}
 
 /// Prove with the shared fixture prover and the challenge's binding hash.
 fn prove_for(challenge: &PresenceChallenge, point: &GeoPoint, polygon: &[GeoPoint]) -> ZkProof {
@@ -367,10 +377,11 @@ fn degenerate_polygon_rejected_fail_closed() {
         Err(PolygonError::Degenerate)
     );
 
-    // Provider: fail closed, no proof, no anti-spoof signal.
+    // Provider: fail closed, no proof, no anti-spoof signal, but a rejection
+    // reason is recorded.
     let evidence = provider.verify(&challenge).expect("rejection is Ok(0.0)");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(rejection_reason(&evidence), Some("invalid_polygon"));
     assert!(evidence.anti_spoof.is_none());
     assert_eq!(evidence.kind, EvidenceKind::ZkLocation);
     assert!(!f.verifier.verify_evidence(&evidence, &challenge));
@@ -409,7 +420,7 @@ fn self_intersecting_polygon_rejected() {
     );
     let evidence = provider.verify(&challenge).expect("rejection is Ok(0.0)");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(rejection_reason(&evidence), Some("invalid_polygon"));
     assert!(!f.verifier.verify_evidence(&evidence, &challenge));
     assert!(f
         .prover
@@ -889,11 +900,11 @@ fn invalid_witness_and_accuracy_fail_closed() {
         assert!(evidence.raw.is_none());
     }
 
-    // An outside witness goes through the prover refusal and fails closed.
+    // An outside witness goes through the membership pre-flight and fails closed.
     let outside = provider_for(MockSource::new(outside_point()));
     let evidence = outside.verify(&challenge).expect("rejection is Ok(0.0)");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(rejection_reason(&evidence), Some("witness_outside_polygon"));
     assert!(evidence.anti_spoof.is_none());
 
     // A source that only implements `honest_location()` still works through the
@@ -1005,7 +1016,7 @@ fn concave_polygon_proves_inside_only() {
     let provider = provider_for(MockSource::new(notch));
     let evidence = provider.verify(&challenge).expect("verify");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(rejection_reason(&evidence), Some("witness_outside_polygon"));
 }
 
 #[test]
@@ -1081,7 +1092,10 @@ fn fine_scale_prover_rejects_out_of_range_witness() {
     assert_eq!(provider.config().vk_id, "zk-loc-fine");
     let evidence = provider.verify(&challenge).expect("verify");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(
+        rejection_reason(&evidence),
+        Some("witness_outside_grid_range")
+    );
     assert!(!verifier.verify_evidence(&evidence, &challenge));
 
     // A polygon too large for the fine grid is rejected fail-closed too.
@@ -1112,7 +1126,7 @@ fn fine_scale_prover_rejects_out_of_range_witness() {
     .with_now_ms(NOW_MS);
     let evidence = big_provider.verify(&big_challenge).expect("verify");
     assert_eq!(evidence.confidence, 0.0);
-    assert!(evidence.raw.is_none());
+    assert_eq!(rejection_reason(&evidence), Some("invalid_polygon"));
 }
 
 #[test]
@@ -1300,4 +1314,162 @@ fn base64_decode(text: &str) -> Vec<u8> {
     URL_SAFE_NO_PAD
         .decode(text)
         .expect("valid base64url in evidence")
+}
+
+// ---------------------------------------------------------------------------
+// Signed-zero commitment, Send/Sync, concurrency, key/param edge cases
+// ---------------------------------------------------------------------------
+
+/// A unit square around the origin; `neg` uses `-0.0` for the first vertex's
+/// latitude, otherwise `+0.0`.
+fn signed_zero_polygon(neg: bool) -> Vec<GeoPoint> {
+    let first = if neg { -0.0_f64 } else { 0.0_f64 };
+    vec![
+        GeoPoint {
+            latitude: first,
+            longitude: 0.0,
+        },
+        GeoPoint {
+            latitude: 0.0,
+            longitude: 1.0,
+        },
+        GeoPoint {
+            latitude: 1.0,
+            longitude: 1.0,
+        },
+        GeoPoint {
+            latitude: 1.0,
+            longitude: 0.0,
+        },
+    ]
+}
+
+#[test]
+fn signed_zero_polygon_hashes_and_verifies_identically() {
+    let f = fixture();
+    let neg = signed_zero_polygon(true);
+    let pos = signed_zero_polygon(false);
+    // -0.0 and +0.0 are numerically equal and must commit to the same bits.
+    assert_eq!(polygon_hash(&neg, 100), polygon_hash(&pos, 100));
+
+    let inside = GeoPoint {
+        latitude: 0.5,
+        longitude: 0.5,
+    };
+    let challenge_neg = challenge_with_polygon(Some(neg.clone()));
+    let challenge_pos = challenge_with_polygon(Some(pos.clone()));
+    assert_eq!(
+        challenge_binding_hash(&challenge_neg),
+        challenge_binding_hash(&challenge_pos),
+        "same challenge id/nonce/issued_at ⇒ same binding hash"
+    );
+
+    // A proof produced against the -0.0 spelling verifies against the +0.0 one.
+    let proof = f
+        .prover
+        .prove(&inside, &neg, &challenge_binding_hash(&challenge_neg))
+        .expect("prove with -0.0 polygon");
+    assert!(
+        f.verifier.verify_challenge_proof(&proof, &challenge_pos),
+        "proof must verify against the +0.0 spelling of the same polygon"
+    );
+
+    // The provider path agrees: evidence from a -0.0 challenge verifies for +0.0.
+    let provider = provider_for(MockSource::new(inside));
+    let evidence = provider.verify(&challenge_neg).expect("verify");
+    assert!(evidence.confidence > 0.0);
+    assert!(f.verifier.verify_evidence(&evidence, &challenge_pos));
+}
+
+#[test]
+fn zk_types_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ZkProver>();
+    assert_send_sync::<ZkLocationVerifier>();
+    assert_send_sync::<ZkLocationPresenceProvider>();
+}
+
+#[test]
+fn concurrent_prove_and_verify_share_one_key_pair() {
+    let f = fixture();
+    let polygon = square_polygon();
+    let challenge = default_challenge();
+    let hash = challenge_binding_hash(&challenge);
+
+    let handles: Vec<_> = (0..4)
+        .map(|i| {
+            let prover = f.prover.clone();
+            let verifier = f.verifier.clone();
+            let polygon = polygon.clone();
+            let challenge = challenge.clone();
+            std::thread::spawn(move || {
+                let point = if i % 2 == 0 {
+                    inside_point()
+                } else {
+                    inside_point_b()
+                };
+                let proof = prover.prove(&point, &polygon, &hash).expect("prove");
+                assert!(verifier.verify_proof(&proof, &polygon, &hash));
+                assert!(verifier.verify_challenge_proof(&proof, &challenge));
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("worker panicked");
+    }
+}
+
+#[test]
+fn verifier_with_same_key_but_different_scale_rejects() {
+    let f = fixture();
+    let polygon = square_polygon();
+    let challenge = default_challenge();
+    let proof = prove_for(&challenge, &inside_point(), &polygon);
+    assert!(f.verifier.verify_challenge_proof(&proof, &challenge));
+
+    // Same verifying-key material, pinned to a different coordinate scale: the
+    // polygon commitment and the quantized triangle table no longer match.
+    let wrong_params = ZkCircuitParams {
+        coordinate_scale: 200,
+        max_polygon_vertices: 64,
+    };
+    let vk_bytes = f.prover.verifying_key_bytes().expect("vk bytes");
+    let wrong_scale =
+        ZkLocationVerifier::from_verifying_key_bytes(&f.vk_id, wrong_params, &vk_bytes)
+            .expect("same key material, different (still valid) params");
+    assert!(!wrong_scale.verify_challenge_proof(&proof, &challenge));
+}
+
+#[test]
+fn proof_from_raw_rejects_non_string_vk_id() {
+    let proof = ZkProof {
+        proof_bytes: vec![1, 2, 3, 4],
+        vk_id: "zk-loc-v1".to_string(),
+        nonce_hash: vec![0xab; 32],
+        polygon_hash: vec![0xcd; 32],
+    };
+    let mut raw = proof.to_raw();
+    raw.insert("vk_id".to_string(), serde_json::json!(42));
+    assert!(ZkProof::from_raw(&raw).is_err());
+}
+
+#[test]
+fn prove_and_verify_reject_wrong_nonce_hash_length() {
+    let f = fixture();
+    let polygon = square_polygon();
+
+    // prove: the binding hash must be exactly 32 bytes.
+    assert!(f
+        .prover
+        .prove(&inside_point(), &polygon, &[0u8; 31])
+        .is_err());
+    assert!(f
+        .prover
+        .prove(&inside_point(), &polygon, &[0u8; 33])
+        .is_err());
+
+    // verify_proof: a wrong-length nonce_hash fails closed (false, no panic).
+    let proof = prove_for(&default_challenge(), &inside_point(), &polygon);
+    assert!(!f.verifier.verify_proof(&proof, &polygon, &[0u8; 31]));
+    assert!(!f.verifier.verify_proof(&proof, &polygon, &[0u8; 33]));
 }

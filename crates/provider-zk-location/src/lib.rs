@@ -104,9 +104,11 @@
 //!
 //! # fn main() -> Result<()> {
 //! let params = ZkCircuitParams::default();
-//! // DEV/TEST ONLY. Production keys come from a trusted-setup ceremony and are
-//! // loaded with `ZkProver::from_keys` / `ZkLocationVerifier::from_verifying_key_bytes`.
-//! let prover = ZkProver::setup_with_seed("zk-loc-v1", params.clone(), [7_u8; 32])?;
+//! // DEV/TEST ONLY: `ZkProver::setup` derives the key from the OS CSPRNG and
+//! // discards the toxic waste. Production keys come from a trusted-setup
+//! // ceremony and are loaded with `ZkProver::from_keys` /
+//! // `ZkLocationVerifier::from_verifying_key_bytes`.
+//! let prover = ZkProver::setup("zk-loc-v1", params.clone())?;
 //! let verifier = ZkLocationVerifier::from_prover(&prover)?;
 //!
 //! let polygon = vec![
@@ -166,6 +168,18 @@
 //!    sub-grid tamper is rejected by the verifier's consistency check.
 //! 7. **Mocked witnesses** are rejected before proving; a valid proof over a
 //!    mocked location is still a proof over a dishonest point.
+//! 8. **Groth16 proofs are malleable.** Anyone can re-randomize a valid proof,
+//!    so a proof does not identify its author and two proofs of the same
+//!    statement are not linkable. Replay resistance comes from the design, not
+//!    from proof uniqueness: the challenge-binding hash `H` is a *public input*
+//!    of the circuit, so a proof is only valid for the exact
+//!    `(nonce, challenge_id, issued_at)` it was produced for.
+//! 9. **`vk_id → vk` is an operator trust boundary.** The verifier's
+//!    shape-check ([`crate::proof::check_verifying_key_shape`]) only proves a
+//!    verifying key has the fixed circuit's public-input count; it is **not** a
+//!    cryptographic binding between a `vk_id` string and a specific
+//!    ceremony-generated key. The operator must load the correct key for each
+//!    `vk_id`.
 //!
 //! ## Verification tests
 //!

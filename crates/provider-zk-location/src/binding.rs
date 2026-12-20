@@ -51,14 +51,35 @@ pub fn challenge_binding_hash(challenge: &PresenceChallenge) -> [u8; HASH_LEN] {
 /// itself is bound to the quantized triangle table derived from the polygon.
 /// Comparing this hash as well means that even a sub-grid tamper of a vertex
 /// (which might quantize to the same table) is rejected by the verifier.
+///
+/// `-0.0` and `+0.0` are normalized to the same bits before hashing: they are
+/// numerically equal and quantize identically, so a proof produced against one
+/// spelling must verify against the other.
 pub fn polygon_hash(polygon: &[GeoPoint], coordinate_scale: u32) -> [u8; HASH_LEN] {
     let mut hasher = Sha256::new();
     hasher.update(POLYGON_DOMAIN);
     hasher.update(coordinate_scale.to_le_bytes());
     hasher.update((polygon.len() as u32).to_le_bytes());
     for vertex in polygon {
-        hasher.update(vertex.latitude.to_bits().to_le_bytes());
-        hasher.update(vertex.longitude.to_bits().to_le_bytes());
+        hasher.update(
+            normalize_signed_zero(vertex.latitude)
+                .to_bits()
+                .to_le_bytes(),
+        );
+        hasher.update(
+            normalize_signed_zero(vertex.longitude)
+                .to_bits()
+                .to_le_bytes(),
+        );
     }
     hasher.finalize().into()
+}
+
+/// Map `-0.0` to `+0.0` so that IEEE-754 signed zero does not change the hash.
+fn normalize_signed_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
 }

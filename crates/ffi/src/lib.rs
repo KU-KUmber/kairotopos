@@ -99,12 +99,14 @@
 //!
 //! ## Legacy scaffold exports (kept for compatibility)
 //!
-//! The original scaffold's exports still exist with unchanged signatures:
-//! [`new_challenge`] (returns the trimmed [`Challenge`] record),
-//! [`totp`], and [`check_totp`]. The trimmed record has no `geo`/`metadata`; new
-//! code should use [`create_challenge`] + [`PresenceChallenge`] (and
-//! [`validate_challenge`]) instead. [`FfiError`] keeps its original
-//! `InvalidSecret` / `InvalidTotp` variants and adds domain variants.
+//! The original scaffold's exports still exist:
+//! [`new_challenge`] (returns the trimmed [`Challenge`] record; now returns
+//! `Result` instead of panicking), [`totp`], and [`check_totp`] (whose `window`
+//! is now bounded by [`MAX_TOTP_WINDOW`]). The trimmed record has no
+//! `geo`/`metadata`; new code should use [`create_challenge`] +
+//! [`PresenceChallenge`] (and [`validate_challenge`]) instead. [`FfiError`]
+//! keeps its original `InvalidSecret` / `InvalidTotp` variants and adds domain
+//! variants.
 //!
 //! ## Generating native bindings
 //!
@@ -149,6 +151,12 @@ pub use policy::Policy;
 use kairotopos_core::challenge::ChallengeBuilder;
 use kairotopos_totp::{base32_decode, generate_totp, verify_totp, TotpAlgorithm};
 
+/// Maximum TOTP verification window accepted by [`check_totp`].
+///
+/// Bounds the number of HMAC evaluations to `2 * window + 1`; a caller-supplied
+/// `window = u32::MAX` would otherwise trigger ~4.3 billion evaluations.
+pub const MAX_TOTP_WINDOW: u32 = 10;
+
 /// Legacy trimmed mirror of a presence challenge (no `geo`, no `metadata`).
 ///
 /// Kept so the original `new_challenge()` export keeps its exact shape. Prefer
@@ -168,18 +176,21 @@ pub struct Challenge {
 /// The challenge is generated exactly as before (UUIDv4 id, 16 random nonce
 /// bytes, 60 s default TTL, system clock). For a full [`PresenceChallenge`] with
 /// geo/metadata and validation, use [`create_challenge`].
+///
+/// This is a breaking change from the original scaffold: the function now
+/// returns `Result<Challenge, FfiError>` instead of panicking on a failed
+/// `ChallengeBuilder::build` (e.g. a pre-epoch system clock), so callers must
+/// handle the error case.
 #[uniffi::export]
-pub fn new_challenge() -> Challenge {
-    let c = ChallengeBuilder::new()
-        .build()
-        .expect("challenge build cannot fail");
-    Challenge {
+pub fn new_challenge() -> Result<Challenge, FfiError> {
+    let c = ChallengeBuilder::new().build()?;
+    Ok(Challenge {
         id: c.id,
         nonce: c.nonce,
         issued_at: c.issued_at,
         expires_at: c.expires_at,
         audience: c.audience,
-    }
+    })
 }
 
 /// Generate a TOTP token (RFC 6238, HMAC-SHA1, 30 s step) from a base32 secret.
@@ -192,6 +203,9 @@ pub fn totp(secret_base32: String, time_seconds: u64, digits: u32) -> Result<Str
 }
 
 /// Verify a TOTP token within `window` time-steps.
+///
+/// `window` is bounded to at most [`MAX_TOTP_WINDOW`] steps: a huge window would
+/// turn the `2*window+1` HMAC evaluations into a denial-of-service vector.
 #[uniffi::export]
 pub fn check_totp(
     token: String,
@@ -200,6 +214,11 @@ pub fn check_totp(
     digits: u32,
     window: u32,
 ) -> Result<bool, FfiError> {
+    if window > MAX_TOTP_WINDOW {
+        return Err(FfiError::InvalidTotp(format!(
+            "window must be at most {MAX_TOTP_WINDOW} steps, got {window}"
+        )));
+    }
     let secret =
         base32_decode(&secret_base32).map_err(|e| FfiError::InvalidSecret(e.to_string()))?;
     let verification = verify_totp(

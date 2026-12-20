@@ -132,6 +132,34 @@ fn check_totp_rejects_invalid_base32_without_panicking() {
 }
 
 #[test]
+fn check_totp_rejects_an_unbounded_window() {
+    // A huge window would mean billions of HMAC evaluations (a DoS vector); it
+    // must be rejected before any secret is decoded or any token is checked.
+    for window in [MAX_TOTP_WINDOW + 1, u32::MAX] {
+        let result = check_totp(
+            "000000".to_string(),
+            "JBSWY3DPEHPK3PXP".to_string(),
+            1_000,
+            6,
+            window,
+        );
+        assert!(
+            result.is_err(),
+            "window {window} must be rejected as out of bounds"
+        );
+    }
+    // A window at the boundary is accepted (no error from the bound itself).
+    assert!(check_totp(
+        "000000".to_string(),
+        "JBSWY3DPEHPK3PXP".to_string(),
+        1_000,
+        6,
+        MAX_TOTP_WINDOW,
+    )
+    .is_ok());
+}
+
+#[test]
 fn totp_generates_a_token_for_valid_input() {
     let token = totp("JBSWY3DPEHPK3PXP".to_string(), 59, 8).unwrap();
     assert_eq!(token.len(), 8);
@@ -139,7 +167,7 @@ fn totp_generates_a_token_for_valid_input() {
 
 #[test]
 fn legacy_new_challenge_still_returns_the_trimmed_record() {
-    let challenge = new_challenge();
+    let challenge = new_challenge().expect("new_challenge");
     assert!(!challenge.id.is_empty());
     assert!(challenge.nonce.len() >= 12);
     assert!(challenge.expires_at > challenge.issued_at);
@@ -1014,6 +1042,55 @@ fn generated_keypair_signs_and_verifies() {
     assert_ne!(keypair.public_key, another.public_key);
 }
 
+#[test]
+fn validate_challenge_rejects_expiry_at_or_before_issue() {
+    let mut challenge = build_challenge();
+    challenge.expires_at = challenge.issued_at;
+    assert!(matches!(
+        validate_challenge(challenge.clone(), NOW),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+    challenge.expires_at = challenge.issued_at - 1;
+    assert!(matches!(
+        validate_challenge(challenge, NOW),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn contribution_rejects_non_finite_weight_and_confidence() {
+    let base = Contribution {
+        provider_id: "gnss".to_string(),
+        weight: 1.0,
+        confidence: 0.9,
+        evidence: None,
+        skipped_reason: None,
+    };
+    assert!(base.to_core().is_ok());
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let nan_weight = Contribution {
+            weight: bad,
+            ..base.clone()
+        };
+        assert!(
+            matches!(nan_weight.to_core(), Err(FfiError::InvalidEvaluation(_))),
+            "weight {bad} must be rejected"
+        );
+        let nan_confidence = Contribution {
+            confidence: bad,
+            ..base.clone()
+        };
+        assert!(
+            matches!(
+                nan_confidence.to_core(),
+                Err(FfiError::InvalidEvaluation(_))
+            ),
+            "confidence {bad} must be rejected"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GNSS callback bridge
 // ---------------------------------------------------------------------------
@@ -1180,6 +1257,34 @@ fn gnss_callback_bridge_is_fail_closed_for_rejected_claims() {
         ),
         Err(FfiError::InvalidChallenge(_))
     ));
+}
+
+#[test]
+fn gnss_callback_bridge_rejects_nan_accuracy_and_out_of_wgs84() {
+    let challenge = build_challenge();
+
+    // A non-finite horizontal accuracy is a verification rejection, not an error.
+    let nan_accuracy = MockGnssSource {
+        fix: gnss_fix(55.7558, 37.6173, f64::NAN, false),
+        ..MockGnssSource::healthy()
+    };
+    let evidence = gnss_verify(Box::new(nan_accuracy), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // Out-of-WGS84 coordinates fail the provider's structural sanity check.
+    for (lat, lon) in [
+        (91.0, 37.6173),
+        (55.7558, 181.0),
+        (-91.0, 0.0),
+        (0.0, -181.0),
+    ] {
+        let oob = MockGnssSource {
+            fix: gnss_fix(lat, lon, 5.0, false),
+            ..MockGnssSource::healthy()
+        };
+        let evidence = gnss_verify(Box::new(oob), challenge.clone(), Some(NOW)).unwrap();
+        assert_eq!(evidence.confidence, 0.0, "({lat}, {lon}) must fail closed");
+    }
 }
 
 #[test]

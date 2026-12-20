@@ -467,6 +467,12 @@ pub(crate) fn validate_circuit_identity(vk_id: &str, params: &ZkCircuitParams) -
 
 /// Check that a verifying key really belongs to the fixed zk-location circuit
 /// (the number of IC points equals the number of public inputs plus one).
+///
+/// This is a **shape** check only: it proves the key has the right circuit
+/// dimension, but does **not** cryptographically bind the key to any particular
+/// `vk_id` or to a specific trusted-setup ceremony. The operator owns that
+/// mapping (`vk_id` → persisted key) and must load the correct key for each
+/// circuit version.
 pub(crate) fn check_verifying_key_shape(vk: &VerifyingKey<Bls12_381>) -> Result<()> {
     let expected = PUBLIC_INPUT_COUNT + 1;
     if vk.gamma_abc_g1.len() != expected {
