@@ -1,33 +1,31 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20 (day 2). Everything is pushed to `main` at `dd6b2ce`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main` at `72181af`.
 
-## State — 524 tests green
+## State — 534 tests green
 
 - Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (524 passed) · `cargo build --workspace --release` ✓.
+  `cargo test --workspace` ✓ (534 passed) · `cargo build --workspace --release` ✓.
 - 18 providers + FFI + stateful server verifier implemented & validated.
 
-## Done this session (research P0)
+## Done — research P0
 
-- **P0-1** stateful server-authoritative verification: `ChallengeStore` (issue→consume),
-  `ServerVerifier` 12-step flow, `challenge == record`, `NotApplicable` fail-closed
-  (`allow_unverified_hints` opt-in), `PolicyRegistry`/policy_hash, `degraded` reject by default,
-  `EvidenceVerifier` hooks (ZK wired). `docs/SERVER-VERIFICATION.md`.
-- **P0-3** RFC 8785 JCS canonicalization (`serde_jcs`), payload schema **v2**
-  (`kairotopos.attestation/v2`), cross-language test vector in `crates/core/tests/canonical.rs`.
-  `policy_hash` also JCS.
-- **P0-4** confidence recalibration: GNSS cap 0.45, new structured `AntiSpoofSignals`
-  (`relay_detected`, `distance_bounded`, `attestation_verified`, `liveness_passed`, `injection_detected`).
+- **P0-1** stateful server-authoritative verification (`docs/SERVER-VERIFICATION.md`).
+- **P0-3** RFC 8785 JCS canonicalization, payload schema v2 (`docs/RESEARCH.md`, `crates/core/tests/canonical.rs`).
+- **P0-4** confidence recalibration (GNSS 0.45) + structured `AntiSpoofSignals`.
+- **P0-5** UWB honest: `UwbSecurityMode` (only `ProvisionedSts` → 0.95; app/static → ≤0.45), `distance_bounded`.
+- **P0-6** NFC real NTAG 424 DNA SDM (AES-128-CMAC) `SdmVerifier` + honest terminology (HMAC ≠ SUN).
 - **P0-7** docs synced (Groth16 design), **P0-8** `docs/SECURITY-MODEL.md`.
-- **P0-1..8 research** = `docs/RESEARCH.md` §7; designs: `SERVER-VERIFICATION.md`, `ZK-LOCATION.md`.
+- Archived design docs: `docs/RESEARCH.md`, `docs/SERVER-VERIFICATION.md`, `docs/ZK-LOCATION.md`,
+  `docs/SECURITY-MODEL.md`, `ARCHITECTURE.md`, `PLANNING.md`, `TEAM.md`, `docs/PROVIDERS.md`.
 
 ## In progress
 
-- **P0-5** UWB honest/secure (security_mode / STS / distance_bounded) — `coder` running.
+- **P0-2** hardware-bound signing key + server-side App Attest / Play Integrity verification —
+  planner designing `docs/ATTESTATION.md`.
 
-## Remaining P0
+## Remaining
 
-- **P0-2** hardware-bound signing key + server-side App Attest / Play Integrity verification.
-- **P0-6** NFC NTAG 424 DNA SDM (real AES-CMAC, server-side verify).
-- P1 items from `docs/RESEARCH.md` §7.
+- P0-2 implementation (App Attest CBOR/assertion + Play Integrity JWS verification modules,
+  key_id pinning, clientDataHash/requestHash binding).
+- P1 items from `docs/RESEARCH.md` §7; FFI bridges for providers other than GNSS.
