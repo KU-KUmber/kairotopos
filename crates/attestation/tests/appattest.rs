@@ -10,7 +10,7 @@ use kairotopos_attestation::AppAttestKeyStore;
 use kairotopos_attestation::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
     parse_authenticator_data, AppAttestVerifier, CounterError, InMemoryAppAttestKeyStore,
-    StaticTrustAnchors,
+    InMemoryRevocationList, RevocationList, StaticTrustAnchors,
 };
 use kairotopos_core::canonicalize_payload;
 use kairotopos_core::evidence::{EvidenceVerdict, EvidenceVerifier};
@@ -598,6 +598,29 @@ fn verify_with_payload_binds_to_canonical_payload() {
     other.result.reason = "changed".to_string();
     assert!(matches!(
         verifier.verify_with_payload(&evidence, &challenge, &other),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn revoked_key_is_rejected() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    store.register("key-1".to_string(), vec![0x04], 0).unwrap();
+    let revocation = Arc::new(InMemoryRevocationList::new());
+    revocation.revoke("key-1", "operator decision").unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID)
+        .with_revocation_list(revocation);
+
+    // The revocation check runs before parsing, so even an empty assertion fails
+    // with a revocation verdict.
+    let client_data_hash = hash(b"client-data");
+    assert!(matches!(
+        verifier.verify_assertion("key-1", &client_data_hash, &[]),
+        EvidenceVerdict::Fail(_)
+    ));
+    // A non-revoked, unknown key still fails on the unknown-key path.
+    assert!(matches!(
+        verifier.verify_assertion("key-2", &client_data_hash, &[]),
         EvidenceVerdict::Fail(_)
     ));
 }

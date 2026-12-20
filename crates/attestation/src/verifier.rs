@@ -27,8 +27,8 @@ use crate::appattest::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
     parse_authenticator_data, verify_assertion_signature, verify_cert_chain,
 };
-use crate::keystore::{AppAttestKeyStore, CounterError};
-use crate::play_integrity::{parse_claims, parse_jws, verify_es256};
+use crate::keystore::{AppAttestKeyStore, CounterError, RevocationList};
+use crate::play_integrity::{parse_claims, parse_jws, verify_es256, verify_rs256};
 use crate::trust::TrustAnchorProvider;
 
 /// The future-clock tolerance (ms) for Play Integrity `timestampMillis`.
@@ -47,6 +47,7 @@ pub struct AppAttestVerifier {
     store: Arc<dyn AppAttestKeyStore>,
     anchors: Arc<dyn TrustAnchorProvider>,
     rp_id: String,
+    revocation_list: Option<Arc<dyn RevocationList>>,
 }
 
 impl AppAttestVerifier {
@@ -59,7 +60,14 @@ impl AppAttestVerifier {
             store,
             anchors,
             rp_id: rp_id.into(),
+            revocation_list: None,
         }
+    }
+
+    /// Consult a [`RevocationList`] before accepting any assertion.
+    pub fn with_revocation_list(mut self, revocation_list: Arc<dyn RevocationList>) -> Self {
+        self.revocation_list = Some(revocation_list);
+        self
     }
 
     /// Verify a single assertion: `clientDataHash` must be the exact value the
@@ -70,6 +78,11 @@ impl AppAttestVerifier {
         client_data_hash: &[u8; 32],
         assertion_bytes: &[u8],
     ) -> EvidenceVerdict {
+        if let Some(revocation_list) = &self.revocation_list {
+            if revocation_list.is_revoked(key_id) {
+                return EvidenceVerdict::Fail(format!("App Attest key_id {key_id:?} is revoked"));
+            }
+        }
         let Some(key) = self.store.get(key_id) else {
             return EvidenceVerdict::Fail(format!("unknown App Attest key_id {key_id:?}"));
         };
@@ -279,15 +292,23 @@ impl PlayIntegrityVerifier {
             Err(e) => return EvidenceVerdict::Fail(format!("Play Integrity JWS: {e}")),
         };
 
-        // Only ES256 is supported; any other alg is rejected.
+        // ES256 and RS256 are supported; any other alg is rejected.
         let alg = parsed
             .header
             .get("alg")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if alg != "ES256" {
-            return EvidenceVerdict::Fail(format!("unsupported Play Integrity alg {alg:?}"));
-        }
+        let keys: Vec<(String, Vec<u8>)> = match alg {
+            "ES256" => self.anchors.google_p256_keys(),
+            "RS256" => self.anchors.google_rsa_keys(),
+            other => {
+                return EvidenceVerdict::Fail(format!("unsupported Play Integrity alg {other:?}"));
+            }
+        };
+        let verifier: fn(&[u8], &[u8], &[u8]) -> bool = match alg {
+            "ES256" => verify_es256,
+            _ => verify_rs256,
+        };
 
         // `kid` selects the pinned key; with an empty kid every pinned key is
         // tried (never a silent first-match). A kid with no pinned match fails.
@@ -296,7 +317,6 @@ impl PlayIntegrityVerifier {
             .get("kid")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let keys = self.anchors.google_p256_keys();
         let candidates: Vec<&(String, Vec<u8>)> = if kid.is_empty() {
             keys.iter().collect()
         } else {
@@ -307,9 +327,9 @@ impl PlayIntegrityVerifier {
         if candidates.is_empty() {
             return EvidenceVerdict::Fail("no pinned Google key matches the kid".to_string());
         }
-        let verified = candidates.iter().any(|(_, public_key)| {
-            verify_es256(public_key, &parsed.signing_input, &parsed.signature)
-        });
+        let verified = candidates
+            .iter()
+            .any(|(_, public_key)| verifier(public_key, &parsed.signing_input, &parsed.signature));
         if !verified {
             return EvidenceVerdict::Fail(
                 "Play Integrity signature verification failed".to_string(),

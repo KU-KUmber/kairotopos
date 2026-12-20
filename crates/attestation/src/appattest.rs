@@ -10,14 +10,17 @@
 //! * **Assertion** (per challenge): a CBOR map `{ signature, authenticatorData }`.
 //!   The ECDSA-P256 `signature` is over `authenticatorData ‖ clientDataHash`.
 //!
-//! **Deferred** (see crate docs): full X.509 chain-of-trust verification up to
-//! the pinned Apple root, and the DeviceCheck receipt exchange. The leaf
-//! certificate is parsed (nonce + public key) here; chain trust is a
-//! [`crate::trust::TrustAnchorProvider`] seam.
+//! **Deferred** (see crate docs): the Apple DeviceCheck receipt exchange. The
+//! X.509 chain (ECDSA + RSA-SHA256 certificate signatures) is verified up to the
+//! pinned Apple root; the receipt is online and operator-owned.
 
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
+use rsa::RsaPublicKey;
 use serde::Deserialize;
+use sha2::Sha256;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// Apple App Attest nonce extension OID (`1.2.840.113635.100.8.2`).
@@ -26,6 +29,10 @@ const NONCE_OID: &str = "1.2.840.113635.100.8.2";
 const ECDSA_SHA256_OID: &str = "1.2.840.10045.4.3.2";
 /// EC public key algorithm OID (id-ecPublicKey).
 const EC_PUBLIC_KEY_OID: &str = "1.2.840.10045.2.1";
+/// RSA-with-SHA256 signature algorithm OID (sha256WithRSAEncryption).
+const RSA_SHA256_OID: &str = "1.2.840.113549.1.1.11";
+/// RSA public key algorithm OID (rsaEncryption).
+const RSA_PUBLIC_KEY_OID: &str = "1.2.840.113549.1.1.1";
 
 /// Parsed `authData` (WebAuthn/App Attest authenticator data).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,33 +244,59 @@ fn verify_cert_signature(child_der: &[u8], issuer_der: &[u8]) -> Result<(), Stri
                 .verify(tbs, &signature)
                 .map_err(|e| format!("certificate signature verify: {e}"))
         }
-        // RSA-SHA256 chain elements (Apple's intermediate/root) are fail-closed
-        // until RSA verification lands; never accept them unverified.
-        ("1.2.840.113549.1.1.11", "1.2.840.113549.1.1.1") => Err(
-            "RSA certificate signature verification is not implemented (fail-closed)".to_string(),
-        ),
+        // RSA-SHA256 chain elements (Apple's intermediate/root): verify the
+        // PKCS#1 v1.5 signature with the issuer's RSA public key.
+        (RSA_SHA256_OID, RSA_PUBLIC_KEY_OID) => {
+            let der = issuer.public_key().subject_public_key.data.as_ref();
+            let rsa_key =
+                RsaPublicKey::from_pkcs1_der(der).map_err(|e| format!("issuer RSA key: {e}"))?;
+            let verifying_key = RsaVerifyingKey::<Sha256>::new(rsa_key);
+            let signature = RsaSignature::try_from(signature)
+                .map_err(|e| format!("certificate RSA signature: {e}"))?;
+            verifying_key
+                .verify(tbs, &signature)
+                .map_err(|e| format!("certificate RSA signature verify: {e}"))
+        }
         _ => Err(format!(
             "unsupported certificate signature algorithm {alg} / key {issuer_alg}"
         )),
     }
 }
 
-/// Extract the raw `tbsCertificate` bytes (the first element of the outer
-/// `Certificate ::= SEQUENCE`) for signature verification.
+/// Extract the raw `tbsCertificate` DER (including its SEQUENCE tag and length),
+/// which is exactly the bytes covered by the certificate's signature.
 fn tbs_der(cert_der: &[u8]) -> Result<&[u8], String> {
-    let (seq_content, _) = der_tlv(cert_der, 0x30).ok_or("certificate is not a SEQUENCE")?;
-    let (tbs, _) = der_tlv(seq_content, 0x30).ok_or("tbsCertificate is not a SEQUENCE")?;
-    Ok(tbs)
+    let tbs_start = der_header_len(cert_der, 0x30).ok_or("certificate is not a SEQUENCE")?;
+    let tbs_total =
+        der_total_len(&cert_der[tbs_start..], 0x30).ok_or("tbsCertificate is not a SEQUENCE")?;
+    Ok(&cert_der[tbs_start..tbs_start + tbs_total])
 }
 
-/// Parse a single DER tag-length-value, returning `(content, offset_after)`.
-fn der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], usize)> {
-    if input.len() < 2 || input[0] != expected_tag {
+/// The byte length of a DER tag+length header for a TLV starting at `input`.
+fn der_header_len(input: &[u8], tag: u8) -> Option<usize> {
+    if input.len() < 2 || input[0] != tag {
         return None;
     }
     let first = input[1];
-    let (len, header_len) = if first < 0x80 {
-        (first as usize, 2)
+    if first < 0x80 {
+        Some(2)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || input.len() < 2 + n {
+            return None;
+        }
+        Some(2 + n)
+    }
+}
+
+/// The total byte length (header + content) of a DER TLV starting at `input`.
+fn der_total_len(input: &[u8], tag: u8) -> Option<usize> {
+    if input.len() < 2 || input[0] != tag {
+        return None;
+    }
+    let first = input[1];
+    let content_len = if first < 0x80 {
+        first as usize
     } else {
         let n = (first & 0x7f) as usize;
         if n == 0 || n > 4 || input.len() < 2 + n {
@@ -273,12 +306,10 @@ fn der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], usize)> {
         for i in 0..n {
             len = (len << 8) | usize::from(input[2 + i]);
         }
-        (len, 2 + n)
+        len
     };
-    if input.len() < header_len + len {
-        return None;
-    }
-    Some((&input[header_len..header_len + len], header_len + len))
+    let header_len = der_header_len(input, tag)?;
+    Some(header_len + content_len)
 }
 
 /// The nonce extension wraps its value in a single inner OCTET STRING; strip it.

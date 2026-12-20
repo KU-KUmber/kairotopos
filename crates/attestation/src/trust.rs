@@ -15,13 +15,18 @@ pub trait TrustAnchorProvider: Send + Sync {
     /// Pinned Google Play Integrity public keys: `(kid, SEC1 uncompressed P-256
     /// point)` for ES256 keys.
     fn google_p256_keys(&self) -> Vec<(String, Vec<u8>)>;
+
+    /// Pinned Google Play Integrity public keys: `(kid, RSA PKCS#1 DER)` for
+    /// RS256 keys.
+    fn google_rsa_keys(&self) -> Vec<(String, Vec<u8>)>;
 }
 
 /// A static, in-memory [`TrustAnchorProvider`] with no anchors by default.
 #[derive(Debug, Clone, Default)]
 pub struct StaticTrustAnchors {
     apple_roots: Vec<Vec<u8>>,
-    google_keys: Vec<(String, Vec<u8>)>,
+    google_p256: Vec<(String, Vec<u8>)>,
+    google_rsa: Vec<(String, Vec<u8>)>,
 }
 
 impl StaticTrustAnchors {
@@ -37,7 +42,13 @@ impl StaticTrustAnchors {
 
     /// Pin a Google Play Integrity ES256 public key (`kid`, SEC1 point).
     pub fn with_google_key(mut self, kid: impl Into<String>, public_key: Vec<u8>) -> Self {
-        self.google_keys.push((kid.into(), public_key));
+        self.google_p256.push((kid.into(), public_key));
+        self
+    }
+
+    /// Pin a Google Play Integrity RS256 public key (`kid`, RSA PKCS#1 DER).
+    pub fn with_google_rsa_key(mut self, kid: impl Into<String>, public_key: Vec<u8>) -> Self {
+        self.google_rsa.push((kid.into(), public_key));
         self
     }
 }
@@ -48,6 +59,10 @@ impl TrustAnchorProvider for StaticTrustAnchors {
     }
 
     fn google_p256_keys(&self) -> Vec<(String, Vec<u8>)> {
-        self.google_keys.clone()
+        self.google_p256.clone()
+    }
+
+    fn google_rsa_keys(&self) -> Vec<(String, Vec<u8>)> {
+        self.google_rsa.clone()
     }
 }

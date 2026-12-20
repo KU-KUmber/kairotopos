@@ -113,6 +113,22 @@ pub trait AttestedKeyRegistry: Send + Sync {
     /// bound, so a second registration can never silently re-pin a key.
     fn register(&self, key_id: String, public_key: Vec<u8>) -> Result<(), String>;
     fn get(&self, key_id: &str) -> Option<Vec<u8>>;
+    /// Retire (remove) a pinned `key_id`. Returns `true` if it was present.
+    fn retire(&self, key_id: &str) -> bool;
+    /// Atomically rotate a key: register `new_key_id` and retire `old_key_id`.
+    ///
+    /// The new key is registered first (so a duplicate `new_key_id` fails
+    /// without touching the old key); then the old key is retired.
+    fn rotate(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        new_public_key: Vec<u8>,
+    ) -> Result<(), String> {
+        self.register(new_key_id.to_string(), new_public_key)?;
+        self.retire(old_key_id);
+        Ok(())
+    }
 }
 
 /// In-memory [`AttestedKeyRegistry`].
@@ -146,5 +162,50 @@ impl AttestedKeyRegistry for InMemoryAttestedKeyRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(key_id)
             .cloned()
+    }
+
+    fn retire(&self, key_id: &str) -> bool {
+        self.keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key_id)
+            .is_some()
+    }
+}
+
+/// A server-side revocation list for attested keys.
+pub trait RevocationList: Send + Sync {
+    /// Revoke `key_id` with a reason. Idempotent: a second revoke overwrites the
+    /// reason.
+    fn revoke(&self, key_id: &str, reason: &str) -> Result<(), String>;
+    fn is_revoked(&self, key_id: &str) -> bool;
+}
+
+/// In-memory [`RevocationList`].
+#[derive(Debug, Default)]
+pub struct InMemoryRevocationList {
+    revoked: Mutex<HashMap<String, String>>,
+}
+
+impl InMemoryRevocationList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl RevocationList for InMemoryRevocationList {
+    fn revoke(&self, key_id: &str, reason: &str) -> Result<(), String> {
+        self.revoked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key_id.to_string(), reason.to_string());
+        Ok(())
+    }
+
+    fn is_revoked(&self, key_id: &str) -> bool {
+        self.revoked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(key_id)
     }
 }

@@ -17,6 +17,10 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::SigningKey;
 use p256::SecretKey;
 use rand::rngs::OsRng;
+use rsa::pkcs1::EncodeRsaPublicKey;
+use rsa::pkcs1v15::SigningKey as RsaSigningKey;
+use rsa::signature::{Keypair, SignatureEncoding};
+use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -397,4 +401,33 @@ fn kid_selection_matches_exact_key() {
         verifier.verify_response(&jws, &rh),
         EvidenceVerdict::Fail(_)
     ));
+}
+
+#[test]
+fn play_integrity_rs256_verifies() {
+    let private_key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+    let signing_key = RsaSigningKey::<Sha256>::new(private_key);
+    let public_key_der = signing_key
+        .verifying_key()
+        .to_pkcs1_der()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+
+    let anchors = Arc::new(StaticTrustAnchors::new().with_google_rsa_key("rsa-1", public_key_der));
+    let verifier = PlayIntegrityVerifier::new(anchors, PACKAGE).with_now_ms(Some(now_ms()));
+
+    let rh = request_hash(b"request");
+    let payload = valid_payload(&rh);
+    let header = json!({"alg": "RS256", "kid": "rsa-1"});
+    let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_string(&header).unwrap());
+    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_string(&payload).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let signature: rsa::pkcs1v15::Signature = signing_key.sign(signing_input.as_bytes());
+    let jws = format!(
+        "{signing_input}.{}",
+        URL_SAFE_NO_PAD.encode(signature.to_vec())
+    );
+
+    assert_eq!(verifier.verify_response(&jws, &rh), EvidenceVerdict::Pass);
 }
