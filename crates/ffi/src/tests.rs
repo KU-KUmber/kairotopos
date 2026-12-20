@@ -1162,6 +1162,9 @@ fn gnss_fix(latitude: f64, longitude: f64, accuracy_m: f64, is_mocked: bool) -> 
         utc_time_ms: NOW,
         satellites_used: 8,
         is_mocked,
+        osnma_authenticated: None,
+        constellation_count: None,
+        mean_cn0_dbhz: None,
     }
 }
 

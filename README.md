@@ -73,7 +73,7 @@ flowchart LR
 | [`kairotopos-provider-nfc`](./crates/provider-nfc) | NFC: near-field tap, NDEF nonce + read counter | ✅ implemented |
 | [`kairotopos-provider-ultrasonic`](./crates/provider-ultrasonic) | Ultrasonic: 18–22 kHz OOK nonce channel | ✅ implemented |
 | [`kairotopos-provider-vlc`](./crates/provider-vlc) | VLC: light-code (OOK/Manchester) via camera | ✅ implemented |
-| [`kairotopos-provider-cv`](./crates/provider-cv) | CV: face match + liveness (PAD) + optional VPS | ✅ implemented |
+| [`kairotopos-provider-cv`](./crates/provider-cv) | CV: local face match + liveness gate + optional VPS (not certified PAD) | ✅ implemented |
 | [`kairotopos-provider-p2p-witness`](./crates/provider-p2p-witness) | P2P: Ed25519-signed co-presence quorum | ✅ implemented |
 | [`kairotopos-provider-tee-attest`](./crates/provider-tee-attest) | TEE: App Attest / Play Integrity (integrity factor) | ✅ implemented |
 | [`kairotopos-provider-biometric`](./crates/provider-biometric) | Biometric: OS device-ownership factor | ✅ implemented |
@@ -265,7 +265,7 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 - `provider-ultrasonic` — inaudible 18–22 kHz codes via speaker/microphone. ✅
 - `provider-qr-dynamic` — dynamic QR refreshed every few seconds via TOTP. ✅
 - `provider-vlc` — Visible Light Communication (Li-Fi) via camera. ✅
-- `provider-cv` — face embedding, liveness/PAD, visual localization (VPS). ✅
+- `provider-cv` — local face-embedding match, liveness threshold gate, visual localization (VPS); not a certified PAD — prefer platform biometrics for device ownership. ✅
 
 ### 3. Sensors & Environment
 

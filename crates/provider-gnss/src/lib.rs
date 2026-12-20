@@ -9,7 +9,13 @@
 //! self-asserted location *claim*, not a challenge-response proof, so this
 //! provider defaults to a confidence ceiling below 1.0 and must be fused with a
 //! stronger modality (QR/BLE-GATT/NFC) to reach a high-assurance decision.
+//!
+//! OSNMA status, constellation count and mean C/N0 are **client-provided hints**
+//! surfaced in [`GnssFix`] and echoed into `evidence.raw`: they downgrade weak
+//! or explicitly-unauthenticated fixes but never raise the ceiling, and are
+//! re-verified server-side.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kairotopos_core::challenge::system_time_ms;
@@ -19,9 +25,21 @@ use kairotopos_core::types::{
 };
 use kairotopos_core::Result;
 use kairotopos_geo::{point_in_polygon, point_in_radius, speed_mps};
+use serde_json::Value;
 
 /// Satellite count at which the quality factor saturates at 1.0.
 const FULL_QUALITY_SATELLITES: f64 = 8.0;
+
+/// Number of distinct constellations at which the multi-constellation factor
+/// saturates at 1.0.
+const FULL_QUALITY_CONSTELLATIONS: f64 = 3.0;
+/// Mean C/N0 (dB-Hz) at which the signal-strength factor saturates at 1.0.
+const FULL_QUALITY_CN0_DBHZ: f64 = 40.0;
+/// Floor for the constellation / C/N0 quality factors, so a single weak signal
+/// cannot zero a fix that already passed the hard thresholds.
+const MIN_QUALITY_FACTOR: f64 = 0.5;
+/// Confidence factor applied to an explicitly OSNMA-unauthenticated fix.
+const OSNMA_UNAUTHENTICATED_FACTOR: f64 = 0.5;
 
 /// A single GNSS fix. Field types are FFI-mappable by design.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +58,26 @@ pub struct GnssFix {
     pub satellites_used: u8,
     /// OS-reported mock-location flag.
     pub is_mocked: bool,
+    /// OSNMA (Galileo Open Service Navigation Message Authentication) status as
+    /// reported by the platform.
+    ///
+    /// **Client-provided hint** (not a certified verdict): `Some(false)` means
+    /// the platform reported the fix as unauthenticated and downgrades
+    /// confidence; `Some(true)` is recorded as a positive signal but does not,
+    /// on its own, raise the ceiling. `None` means the platform did not report
+    /// it. Server-side re-verification is authoritative.
+    pub osnma_authenticated: Option<bool>,
+    /// Number of distinct GNSS constellations contributing to the fix.
+    ///
+    /// **Client-provided hint**: a higher count is a weak multi-constellation
+    /// consistency signal and raises the quality factor up to a saturation
+    /// point. `None` means not reported.
+    pub constellation_count: Option<u8>,
+    /// Mean carrier-to-noise density (C/N0) across satellites, in dB-Hz.
+    ///
+    /// **Client-provided hint**: a weak C/N0 is a spoofing/resilience signal and
+    /// lowers the quality factor. `None` means not reported.
+    pub mean_cn0_dbhz: Option<f64>,
 }
 
 impl GnssFix {
@@ -218,6 +256,7 @@ impl GnssPresenceProvider {
         challenge: &PresenceChallenge,
         collected_at: u64,
         confidence: f64,
+        raw: Option<BTreeMap<String, Value>>,
         anti_spoof: Option<AntiSpoofSignals>,
     ) -> PresenceEvidence {
         PresenceEvidence {
@@ -227,7 +266,7 @@ impl GnssPresenceProvider {
             nonce: challenge.nonce.clone(),
             collected_at,
             confidence,
-            raw: None,
+            raw,
             anti_spoof,
         }
     }
@@ -252,10 +291,10 @@ impl PresenceProvider for GnssPresenceProvider {
 
         // Structural sanity before anything else.
         if !fix.coordinates_valid() {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
         if !fix.horizontal_accuracy_m.is_finite() || fix.horizontal_accuracy_m < 0.0 {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
 
         // OS-reported mock location.
@@ -264,6 +303,7 @@ impl PresenceProvider for GnssPresenceProvider {
                 challenge,
                 now_ms,
                 0.0,
+                None,
                 Some(AntiSpoofSignals {
                     mock_location_detected: Some(true),
                     ..AntiSpoofSignals::default()
@@ -276,25 +316,25 @@ impl PresenceProvider for GnssPresenceProvider {
             let position = fix.position();
             if let (Some(center), Some(radius_m)) = (&geo.center, geo.radius_meters) {
                 if !point_in_radius(&position, center, radius_m) {
-                    return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                    return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
                 }
             }
             if let Some(polygon) = &geo.polygon {
                 if !point_in_polygon(&position, polygon) {
-                    return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                    return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
                 }
             }
         }
 
         // Fix quality thresholds.
         if fix.satellites_used < self.config.min_satellites {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
         if fix.horizontal_accuracy_m > self.config.max_horizontal_accuracy_m {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
         if now_ms.saturating_sub(fix.utc_time_ms) > self.config.max_fix_age_ms {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
 
         // Velocity anomaly over the trailing window.
@@ -304,6 +344,7 @@ impl PresenceProvider for GnssPresenceProvider {
                 challenge,
                 now_ms,
                 0.0,
+                None,
                 Some(AntiSpoofSignals {
                     velocity_anomaly: Some(true),
                     ..AntiSpoofSignals::default()
@@ -311,7 +352,12 @@ impl PresenceProvider for GnssPresenceProvider {
             ));
         }
 
-        // Confidence: base (≤1.0) scaled by accuracy quality and satellite count.
+        // Confidence: base (≤1.0) scaled by accuracy quality, satellite count,
+        // and — when the native layer reports them — multi-constellation count,
+        // mean C/N0, and OSNMA status. The last three are client-provided hints
+        // (recorded in `raw` for server-side re-verification) and never raise the
+        // ceiling; they only downgrade weak or explicitly-unauthenticated fixes.
+        //
         // `max_horizontal_accuracy_m` and `base_confidence` are sanitized at
         // construction, so the divisions stay finite; the final clamp guarantees
         // the result is always within [0, 1].
@@ -319,10 +365,42 @@ impl PresenceProvider for GnssPresenceProvider {
             - (fix.horizontal_accuracy_m / self.config.max_horizontal_accuracy_m).clamp(0.0, 1.0);
         let satellite_factor =
             (f64::from(fix.satellites_used) / FULL_QUALITY_SATELLITES).clamp(0.0, 1.0);
-        let confidence =
-            (self.config.base_confidence * accuracy_factor * satellite_factor).clamp(0.0, 1.0);
+        let constellation_factor = fix
+            .constellation_count
+            .map(|count| {
+                (f64::from(count) / FULL_QUALITY_CONSTELLATIONS).clamp(MIN_QUALITY_FACTOR, 1.0)
+            })
+            .unwrap_or(1.0);
+        let cn0_factor = fix
+            .mean_cn0_dbhz
+            .map(|cn0| (cn0 / FULL_QUALITY_CN0_DBHZ).clamp(MIN_QUALITY_FACTOR, 1.0))
+            .unwrap_or(1.0);
+        let osnma_factor = match fix.osnma_authenticated {
+            Some(false) => OSNMA_UNAUTHENTICATED_FACTOR,
+            _ => 1.0,
+        };
+        let confidence = (self.config.base_confidence
+            * accuracy_factor
+            * satellite_factor
+            * constellation_factor
+            * cn0_factor
+            * osnma_factor)
+            .clamp(0.0, 1.0);
 
-        Ok(self.evidence(challenge, now_ms, confidence, None))
+        // Record the client-provided hints for audit / server re-verification.
+        let mut raw = BTreeMap::new();
+        if let Some(osnma) = fix.osnma_authenticated {
+            raw.insert("osnma_authenticated".to_string(), Value::Bool(osnma));
+        }
+        if let Some(count) = fix.constellation_count {
+            raw.insert("constellation_count".to_string(), Value::from(count));
+        }
+        if let Some(cn0) = fix.mean_cn0_dbhz {
+            raw.insert("mean_cn0_dbhz".to_string(), Value::from(cn0));
+        }
+        let raw = if raw.is_empty() { None } else { Some(raw) };
+
+        Ok(self.evidence(challenge, now_ms, confidence, raw, None))
     }
 }
 

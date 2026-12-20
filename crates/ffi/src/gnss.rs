@@ -64,6 +64,12 @@ pub struct GnssFix {
     pub satellites_used: u8,
     /// OS-reported mock-location flag.
     pub is_mocked: bool,
+    /// OSNMA authentication status (client-provided hint).
+    pub osnma_authenticated: Option<bool>,
+    /// Number of distinct GNSS constellations (client-provided hint).
+    pub constellation_count: Option<u8>,
+    /// Mean carrier-to-noise density in dB-Hz (client-provided hint).
+    pub mean_cn0_dbhz: Option<f64>,
 }
 
 impl GnssFix {
@@ -79,6 +85,9 @@ impl GnssFix {
             utc_time_ms: self.utc_time_ms,
             satellites_used: self.satellites_used,
             is_mocked: self.is_mocked,
+            osnma_authenticated: self.osnma_authenticated,
+            constellation_count: self.constellation_count,
+            mean_cn0_dbhz: self.mean_cn0_dbhz,
         }
     }
 
@@ -94,6 +103,9 @@ impl GnssFix {
             utc_time_ms: fix.utc_time_ms,
             satellites_used: fix.satellites_used,
             is_mocked: fix.is_mocked,
+            osnma_authenticated: fix.osnma_authenticated,
+            constellation_count: fix.constellation_count,
+            mean_cn0_dbhz: fix.mean_cn0_dbhz,
         }
     }
 }

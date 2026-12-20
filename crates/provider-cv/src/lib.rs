@@ -1,31 +1,101 @@
 //! # kairotopos-provider-cv
 //!
-//! Computer-vision presence provider: matches a face embedding against an
-//! enrolled reference, enforces a liveness / presentation-attack-detection (PAD)
-//! threshold, and optionally checks a visual-localization (VPS) fix against an
-//! allowed position.
+//! Computer-vision **local-match** presence provider: matches a face embedding
+//! against an enrolled reference, applies a client-side liveness /
+//! presentation-attack-detection (PAD) threshold gate, consumes a capture-layer
+//! injection-attack verdict, and optionally checks a visual-localization (VPS)
+//! fix against an allowed position.
 //!
 //! The provider is **pure logic**: camera frames, face embeddings, liveness
-//! scores, and VPS fixes are produced on device by the native models and arrive
-//! through the [`CvSource`] trait, which the native/FFI layer implements. Nothing
-//! in this crate touches a camera, a model runtime, or the OS.
+//! scores, injection verdicts, and VPS fixes are produced on device by the
+//! native models and arrive through the [`CvSource`] trait, which the native/FFI
+//! layer implements. Nothing in this crate touches a camera, a model runtime, or
+//! the OS, so it cannot itself detect a virtual camera or a synthetic stream.
 //!
 //! ## What this proves — and what it does not
 //!
+//! **CV is local-match only.** An accepted observation is a *client-asserted*
+//! statement that the local capture matched locally: the server cannot
+//! re-compute the embedding match, the liveness score, or the injection
+//! verdict. It is corroboration for a policy that has an independent factor,
+//! never proof on its own. For "the device owner is present", prefer platform
+//! biometrics (`provider-biometric`: Face ID / Android `BiometricPrompt` with
+//! `BIOMETRIC_STRONG`), which carry hardware-backed OS assurance; CV is not a
+//! substitute for them.
+//!
 //! - A **face match** (`cosine_similarity(embedding, reference_embedding) >=
-//!   min_cosine_similarity`) shows that the enrolled person is in front of the
-//!   camera *now*, provided the capture is live. It is a biometric identity
-//!   factor, not by itself a location factor.
-//! - A **liveness score** (`liveness_score >= min_liveness_score`) is the PAD
-//!   gate that rejects presentation attacks (a printed photo, a screen replay,
-//!   or a mask). The score is computed by the native PAD model; this crate only
-//!   enforces the threshold and fails closed on non-finite or low scores.
+//!   min_cosine_similarity`) shows that the enrolled person's embedding is
+//!   present in the capture, provided the capture is live and untampered. It is
+//!   a local biometric identity hint, not by itself a location factor.
+//! - A **liveness gate** (`liveness_score >= min_liveness_score`) is a
+//!   client-chosen threshold over a client-computed score. It rejects low
+//!   scores fail-closed (a printed photo, a screen replay, a mask), but it is
+//!   **not a certified PAD verdict** — see the next section.
+//! - **Injection detection** is a *capture-pipeline* check: if the native
+//!   source's detector flagged a virtual camera / synthetic stream, the
+//!   observation is rejected fail-closed. Absence of a verdict is not a clean
+//!   verdict; see [`FaceObservation::injection_detected`] and
+//!   [`CvProviderConfig::require_injection_check`].
 //! - **Visual localization (VPS)** is *optional*. When
 //!   [`CvProviderConfig::allowed_position`] / [`CvProviderConfig::position_radius_m`]
 //!   are configured, the provider calls [`CvSource::localize_scene`] and requires
 //!   the reported 3-D position to lie within `position_radius_m` of the allowed
 //!   position. When VPS is not configured, [`CvSource::localize_scene`] is never
 //!   called and only face + liveness are evaluated.
+//!
+//! ## PAD vocabulary and certification posture (ISO/IEC 30107-1/-3)
+//!
+//! The provider uses the vocabulary of ISO/IEC 30107 so that a local score is
+//! not mistaken for a tested PAD mechanism:
+//!
+//! - A **presentation attack** is an interaction with the biometric capture
+//!   subsystem intended to interfere with its operation, typically carried out
+//!   with a **presentation attack instrument (PAI)** species — a printed photo,
+//!   a screen replay, a mask, and so on. **PAD** (presentation attack detection)
+//!   is the automated discrimination between bona fide presentations and
+//!   presentation attacks.
+//! - **APCER** (attack presentation classification error rate) is the
+//!   proportion of attack presentations using one PAI species that are wrongly
+//!   classified as bona fide; **BPCER** (bona fide presentation classification
+//!   error rate) is the proportion of bona fide presentations wrongly rejected.
+//!   ISO/IEC 30107-3:2023 governs how a PAD evaluation is performed and
+//!   reported: error rates are reported per PAI species at a stated decision
+//!   threshold, together with the test scope and effort level. Testing
+//!   "levels" (e.g. iBeta Level 1/2) are defined by the evaluating laboratory
+//!   in terms of attacker time and materials, not by the standard itself.
+//! - **This crate reports no APCER, no BPCER, and no PAD testing level.** No
+//!   ISO/IEC 30107-3 evaluation has been performed on this gate.
+//!   `liveness_score` is a client-computed score compared against the
+//!   client-chosen [`CvProviderConfig::min_liveness_score`]; passing it means
+//!   "the local model scored this capture at or above the configured
+//!   threshold", not "PAD level N / APCER x %". A deployment that needs a PAD
+//!   claim must have the real capture + model stack independently evaluated
+//!   under ISO/IEC 30107-3 (or carry the vendor's attestation of that
+//!   evaluation) and must name the level, PAI species, and error rates.
+//! - **Digital injection attacks** are a separate class from presentation
+//!   attacks: a virtual camera, deepfake, or synthetic stream injected into the
+//!   capture pipeline never presents anything to the sensor, so a PAD mechanism
+//!   (and this `liveness_score`) cannot see it. Injection requires
+//!   capture-pipeline integrity at the source (secure camera, SDK attestation,
+//!   virtual-camera detection). This provider only *consumes* that verdict via
+//!   [`FaceObservation::injection_detected`]: `Some(true)` rejects fail-closed,
+//!   `Some(false)` is passed through as a clean verdict, and `None` means **no
+//!   detector reported** — never "clean". Set
+//!   [`CvProviderConfig::require_injection_check`] to reject `None` too.
+//!
+//! ## What CV reveals
+//!
+//! Every outcome carries a `raw` audit map: `liveness_score`,
+//! `injection_detected` (the source's verdict, or `null` when not reported),
+//! `captured_at_ms`, `bbox`, `embedding_len`, and — when the match ran —
+//! `cosine_similarity` with both thresholds. The face embedding itself is never
+//! copied into `raw` or `anti_spoof`. When VPS is configured, `raw` also
+//! carries `vps_map_id`, `vps_position`, `vps_orientation_quat`,
+//! `vps_confidence`, and `vps_distance_m` — i.e. the localized position leaves
+//! the device with the signed evidence. `anti_spoof` carries `liveness_passed`,
+//! `injection_detected` (only when the source reported it), and
+//! `replay_detected` on freshness/liveness failures. All of it is client-asserted:
+//! the server can audit the values but cannot re-derive them.
 //!
 //! ## Confidence
 //!
@@ -40,28 +110,42 @@
 //! Checks run in a fixed, deterministic order so the rejection reason is
 //! observable in the evidence rather than collapsing to "rejected":
 //!
-//! 1. **Enrollment / structural sanity** — the reference must be enrolled
+//! 1. **Capture integrity (digital injection)** — a capture the native layer
+//!    flagged as injected (`injection_detected == Some(true)`) is rejected as
+//!    `injection_detected` before any other check, because a tampered capture
+//!    makes the rest meaningless. The evidence carries
+//!    [`AntiSpoofSignals::injection_detected`] `Some(true)` and
+//!    `liveness_passed: Some(false)`. If
+//!    [`CvProviderConfig::require_injection_check`] is set and the source
+//!    reported no verdict (`None`), the capture is rejected as
+//!    `injection_check_missing`.
+//! 2. **Enrollment / structural sanity** — the reference must be enrolled
 //!    (non-empty, finite); the captured embedding must be non-empty, the same
 //!    length as the reference, and finite. Non-finite liveness is rejected too.
-//! 2. **Capture freshness** — a capture timestamped more than
+//! 3. **Capture freshness** — a capture timestamped more than
 //!    [`CvProviderConfig::max_capture_age_ms`] in the past, or timestamped in
 //!    the future, is rejected as a replay.
-//! 3. **Liveness (PAD)** — `liveness_score < min_liveness_score` is rejected and
+//! 4. **Liveness (PAD) gate** — `liveness_score < min_liveness_score` is rejected and
 //!    flagged with [`AntiSpoofSignals::replay_detected`] (`Some(true)`): a
 //!    photo/screen/mask presentation is a replay of a captured face. The
 //!    observed score and threshold are kept in `raw`.
-//! 4. **Face match** — cosine similarity must be `>= min_cosine_similarity`
+//! 5. **Face match** — cosine similarity must be `>= min_cosine_similarity`
 //!    (the bound is inclusive). A zero-norm or otherwise incomparable embedding
 //!    is rejected rather than treated as a match.
-//! 5. **Optional VPS geofence** — when configured, the localized position must
+//! 6. **Optional VPS geofence** — when configured, the localized position must
 //!    be a finite 3-D `[x, y, z]` point at Euclidean distance
 //!    `<= position_radius_m` from `allowed_position` (inclusive).
-//! 6. **Accept** — confidence is set to `base_confidence`.
+//! 7. **Accept** — confidence is set to `base_confidence`; `anti_spoof` carries
+//!    `liveness_passed: Some(true)` and `injection_detected` exactly as the
+//!    source reported it (`Some(false)` for a clean verdict, `None` when no
+//!    detector ran and the check was not required).
 //!
-//! Every [`PresenceEvidence`] carries a `raw` map for audit: `cosine_similarity`,
-//! `liveness_score`, `bbox`, `captured_at_ms`, `embedding_len`, and — when VPS
-//! ran — `vps_map_id`, `vps_position`, `vps_orientation_quat`, `vps_confidence`,
-//! and `vps_distance_m`. Rejections also carry `reason`: one of
+//! Every [`PresenceEvidence`] carries a `raw` map for audit: `liveness_score`,
+//! `injection_detected` (bool, or `null` when not reported), `bbox`,
+//! `captured_at_ms`, `embedding_len`, `cosine_similarity` (once the match ran),
+//! and — when VPS ran — `vps_map_id`, `vps_position`, `vps_orientation_quat`,
+//! `vps_confidence`, and `vps_distance_m`. Rejections also carry `reason`: one
+//! of `injection_detected`, `injection_check_missing`,
 //! `reference_embedding_unconfigured`, `empty_embedding`,
 //! `embedding_length_mismatch`, `non_finite_embedding`, `non_finite_liveness`,
 //! `liveness_below_threshold`, `embedding_not_comparable`,
@@ -71,12 +155,13 @@
 //!
 //! ## Fail-closed contract
 //!
-//! Verification rejections (unconfigured reference, malformed embedding,
-//! liveness failure, similarity below threshold, VPS out of bounds) return
-//! `Ok(PresenceEvidence { confidence: 0.0, .. })`. `Err` is reserved for
-//! operational failures: the system clock is unavailable, or
-//! [`CvSource::capture_face`] / [`CvSource::localize_scene`] failed. A failed VPS
-//! read when VPS is configured is an operational failure, never a silent skip.
+//! Verification rejections (injection detected, missing required injection
+//! verdict, unconfigured reference, malformed embedding, liveness failure,
+//! similarity below threshold, VPS out of bounds) return `Ok(PresenceEvidence
+//! { confidence: 0.0, .. })`. `Err` is reserved for operational failures: the
+//! system clock is unavailable, or [`CvSource::capture_face`] /
+//! [`CvSource::localize_scene`] failed. A failed VPS read when VPS is configured
+//! is an operational failure, never a silent skip.
 //!
 //! A malformed VPS configuration (only one of `allowed_position` /
 //! `position_radius_m`, or non-finite values) is kept *enabled* by
@@ -92,6 +177,17 @@
 //!
 //! ## Known limits
 //!
+//! - **No certified PAD.** The liveness gate is a local threshold over a
+//!   client-computed score; this crate has no ISO/IEC 30107-3 evaluation and
+//!   reports no APCER/BPCER or PAD testing level. Do not represent a passing
+//!   observation as a certified PAD result.
+//! - **Injection detection is only as good as the capture layer.** The
+//!   provider cannot inspect the camera pipeline; it trusts (and audits)
+//!   [`FaceObservation::injection_detected`], which a compromised app can
+//!   simply clear. `None` is "not reported", not "clean".
+//! - **Local-match only.** The embedding match, liveness score, and injection
+//!   verdict are all computed on the untrusted device and are not
+//!   server-re-verifiable. The server sees a client hint, never a proof.
 //! - `captured_at_ms` is echoed in `raw` for auditing and also enforced: a
 //!   capture older than [`CvProviderConfig::max_capture_age_ms`] or stamped in
 //!   the future is rejected as a replay. The liveness gate additionally makes a
@@ -131,6 +227,8 @@ pub const DEFAULT_BASE_CONFIDENCE: f64 = 0.45;
 
 // Rejection reasons recorded in `PresenceEvidence::raw["reason"]`. Kept as
 // constants so the strings stay in sync between the provider and its tests.
+const REASON_INJECTION_DETECTED: &str = "injection_detected";
+const REASON_INJECTION_CHECK_MISSING: &str = "injection_check_missing";
 const REASON_REFERENCE_UNCONFIGURED: &str = "reference_embedding_unconfigured";
 const REASON_EMPTY_EMBEDDING: &str = "empty_embedding";
 const REASON_EMBEDDING_LENGTH_MISMATCH: &str = "embedding_length_mismatch";
@@ -161,6 +259,24 @@ pub struct FaceObservation {
     /// Capture time in Unix milliseconds. Echoed in `raw`; freshness is bounded
     /// by the challenge TTL and the native source's live capture.
     pub captured_at_ms: u64,
+    /// Optional verdict from the capture layer's digital-injection detector
+    /// (virtual camera, synthetic stream, or tampered capture pipeline).
+    ///
+    /// Injection is not a presentation attack and is invisible to
+    /// [`Self::liveness_score`]; only the native capture layer can judge it:
+    ///
+    /// - `Some(true)` — injection was flagged. The provider rejects
+    ///   fail-closed with `raw["reason"] = "injection_detected"` before any
+    ///   other check.
+    /// - `Some(false)` — a detector ran and reported no injection. The
+    ///   provider passes the verdict through to
+    ///   [`AntiSpoofSignals::injection_detected`].
+    /// - `None` — no detector reported. This is **not** "clean": accepted
+    ///   evidence keeps `anti_spoof.injection_detected = None` and
+    ///   `raw["injection_detected"] = null`. A deployment that requires
+    ///   injection coverage sets
+    ///   [`CvProviderConfig::require_injection_check`], which rejects `None`.
+    pub injection_detected: Option<bool>,
 }
 
 /// A visual-localization (VPS) fix in a map's local coordinate frame.
@@ -229,6 +345,15 @@ pub struct CvProviderConfig {
     /// Confidence awarded to an accepted observation. Must be finite and within
     /// `[0.0, 1.0]`. Default `0.45` (a conservative ceiling, below full proof).
     pub base_confidence: f64,
+    /// Require the capture layer to report an injection verdict
+    /// ([`FaceObservation::injection_detected`] is `Some(_)`); a `None` verdict
+    /// is rejected as `injection_check_missing`. Default `false`, so sources
+    /// without an injection detector keep working — accepted evidence then
+    /// carries `injection_detected: None`, never a fabricated "clean".
+    ///
+    /// Set `true` in any deployment that relies on CV against digital
+    /// injection. A reported `Some(true)` is rejected regardless of this flag.
+    pub require_injection_check: bool,
 }
 
 impl Default for CvProviderConfig {
@@ -243,6 +368,7 @@ impl Default for CvProviderConfig {
             position_radius_m: None,
             max_capture_age_ms: 5_000,
             base_confidence: DEFAULT_BASE_CONFIDENCE,
+            require_injection_check: false,
         }
     }
 }
@@ -400,6 +526,7 @@ impl CvProviderConfig {
                 defaults.max_capture_age_ms
             },
             base_confidence,
+            require_injection_check: self.require_injection_check,
         }
     }
 }
@@ -497,6 +624,7 @@ impl CvPresenceProvider {
         challenge: &PresenceChallenge,
         collected_at: u64,
         raw: BTreeMap<String, Value>,
+        injection_detected: Option<bool>,
     ) -> PresenceEvidence {
         self.evidence(
             challenge,
@@ -507,6 +635,9 @@ impl CvPresenceProvider {
                 // The liveness gate passed; this is still a client-computed
                 // PAD score, not a certified verdict.
                 liveness_passed: Some(true),
+                // Echo the capture layer's verdict verbatim: `Some(false)` only
+                // when a detector actually reported, `None` stays "unknown".
+                injection_detected,
                 ..AntiSpoofSignals::default()
             }),
         )
@@ -534,7 +665,30 @@ impl PresenceProvider for CvPresenceProvider {
 
         let mut raw = face_raw(&face);
 
-        // 1. Enrollment / structural sanity. A missing or unusable reference
+        // 1. Capture integrity (digital injection). A flagged injection makes
+        //    every later check meaningless, so it is rejected first. A missing
+        //    verdict is not a clean verdict: when the config requires injection
+        //    coverage, `None` is rejected fail-closed too.
+        if face.injection_detected == Some(true) {
+            return Ok(self.rejected(
+                challenge,
+                now_ms,
+                raw,
+                REASON_INJECTION_DETECTED,
+                Some(injection_signal()),
+            ));
+        }
+        if self.config.require_injection_check && face.injection_detected.is_none() {
+            return Ok(self.rejected(
+                challenge,
+                now_ms,
+                raw,
+                REASON_INJECTION_CHECK_MISSING,
+                Some(injection_unreported_signal()),
+            ));
+        }
+
+        // 2. Enrollment / structural sanity. A missing or unusable reference
         //    cannot match anything; an empty, mis-sized, or non-finite probe
         //    embedding is not comparable and must not be coerced into a match.
         if self.config.reference_embedding.is_empty() {
@@ -559,7 +713,7 @@ impl PresenceProvider for CvPresenceProvider {
             return Ok(self.rejected(challenge, now_ms, raw, REASON_NON_FINITE_LIVENESS, None));
         }
 
-        // 2. Capture freshness: a capture timestamped in the future, or older
+        // 3. Capture freshness: a capture timestamped in the future, or older
         //    than the allowed age, is a replay of an earlier face capture.
         if face.captured_at_ms > now_ms {
             return Ok(self.rejected(
@@ -580,7 +734,7 @@ impl PresenceProvider for CvPresenceProvider {
             ));
         }
 
-        // 2. Liveness / PAD gate. A printed photo, a screen replay, or a mask
+        // 4. Liveness / PAD gate. A printed photo, a screen replay, or a mask
         //    scores low; reject and flag the presentation attack. The closest
         //    structured signal in the core taxonomy is `replay_detected` (a
         //    captured face is replayed at the sensor); the observed score and
@@ -603,7 +757,7 @@ impl PresenceProvider for CvPresenceProvider {
             ));
         }
 
-        // 3. Face match: cosine similarity against the enrolled reference.
+        // 5. Face match: cosine similarity against the enrolled reference.
         //    `cosine_similarity` returns `None` for an empty/mismatched/
         //    non-finite embedding or a zero-norm vector; such an embedding is
         //    never comparable, so it cannot be a match regardless of threshold.
@@ -626,7 +780,7 @@ impl PresenceProvider for CvPresenceProvider {
             return Ok(self.rejected(challenge, now_ms, raw, REASON_COSINE_BELOW_THRESHOLD, None));
         }
 
-        // 4. Optional VPS geofence: enabled as soon as either VPS field is set.
+        // 6. Optional VPS geofence: enabled as soon as either VPS field is set.
         //    `sanitized` guarantees that a malformed pair stays enabled, so an
         //    invalid config rejects here instead of silently skipping the
         //    spatial constraint. A sensor `Err` from `localize_scene` is an
@@ -688,9 +842,11 @@ impl PresenceProvider for CvPresenceProvider {
             }
         }
 
-        // 5. Accepted at the configured ceiling (never above it, never 1.0 by
-        //    default). `base_confidence` was sanitized to [0.0, 1.0].
-        Ok(self.accepted(challenge, now_ms, raw))
+        // 7. Accepted at the configured ceiling (never above it, never 1.0 by
+        //    default). `base_confidence` was sanitized to [0.0, 1.0]. The
+        //    source's injection verdict is echoed verbatim (`Some(false)` only
+        //    if it was actually reported).
+        Ok(self.accepted(challenge, now_ms, raw, face.injection_detected))
     }
 }
 
@@ -821,6 +977,31 @@ fn replay_signal() -> AntiSpoofSignals {
     }
 }
 
+/// Anti-spoof signal for a capture the native layer flagged as digitally
+/// injected (virtual camera / synthetic stream).
+///
+/// Injection is a capture-pipeline attack, not a presentation attack, so
+/// `replay_detected` stays unset; the overall PAD/liveness gate did not pass,
+/// so `liveness_passed` is `Some(false)`.
+fn injection_signal() -> AntiSpoofSignals {
+    AntiSpoofSignals {
+        injection_detected: Some(true),
+        liveness_passed: Some(false),
+        ..AntiSpoofSignals::default()
+    }
+}
+
+/// Anti-spoof signal for a capture with no injection verdict when the config
+/// requires one: `None` is not evidence of a clean pipeline, so the
+/// PAD/liveness gate is not treated as passed and `injection_detected` stays
+/// `None` (no detector reported).
+fn injection_unreported_signal() -> AntiSpoofSignals {
+    AntiSpoofSignals {
+        liveness_passed: Some(false),
+        ..AntiSpoofSignals::default()
+    }
+}
+
 /// Build the audit `raw` map shared by every outcome of a face capture.
 ///
 /// The embedding itself is intentionally not copied into `raw`.
@@ -838,6 +1019,11 @@ fn face_raw(face: &FaceObservation) -> BTreeMap<String, Value> {
     raw.insert(
         "embedding_len".to_string(),
         Value::from(face.embedding.len()),
+    );
+    // `null` records "no detector reported"; it is never a clean verdict.
+    raw.insert(
+        "injection_detected".to_string(),
+        face.injection_detected.map_or(Value::Null, Value::from),
     );
     raw
 }

@@ -235,6 +235,14 @@ Any PAD claim must be backed by ISO/IEC 30107-3 testing. Platform biometrics
 "who is holding the device" signal a third-party app can obtain — and even then
 the app only gets success/failure, not an embedding.
 
+`provider-cv` consumes a capture-layer injection verdict
+(`FaceObservation::injection_detected`) and rejects `Some(true)` fail-closed
+before any other check; it cannot detect a virtual camera itself, and `None`
+means "not reported", never "clean". Set
+`CvProviderConfig::require_injection_check` to reject `None` as well. The
+resulting `liveness_passed` / `injection_detected` flags remain client-set
+hints, and no APCER/BPCER or PAD testing level is claimed.
+
 ### 4.6 Privacy — the ZK promise is per-factor, not global
 
 `zk-location` proves membership without revealing the coordinate. Other providers

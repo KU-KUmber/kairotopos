@@ -11,3 +11,4 @@ authors.workspace = true
 [dependencies]
 kairotopos-core.workspace = true
 kairotopos-geo.workspace = true
+serde_json.workspace = true

@@ -133,11 +133,20 @@ fn face(embedding: Vec<f32>, liveness_score: f32) -> FaceObservation {
         liveness_score,
         bbox: vec![10.0, 20.0, 100.0, 100.0],
         captured_at_ms: CAPTURED_AT_MS,
+        injection_detected: None,
     }
 }
 
 fn good_face() -> FaceObservation {
     face(REFERENCE.to_vec(), 0.95)
+}
+
+/// A good face whose capture layer reported an injection verdict
+/// (`Some(true)` = flagged, `Some(false)` = checked and clean).
+fn face_with_injection(verdict: Option<bool>) -> FaceObservation {
+    let mut face = good_face();
+    face.injection_detected = verdict;
+    face
 }
 
 fn config(reference: &[f32]) -> CvProviderConfig {
@@ -291,6 +300,11 @@ fn accepts_matching_embedding_and_binds_evidence_to_the_challenge() {
         evidence.anti_spoof.as_ref().unwrap().liveness_passed,
         Some(true)
     );
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().injection_detected,
+        None,
+        "no detector reported: the provider must not claim a clean pipeline"
+    );
     assert!(
         evidence.confidence < 1.0,
         "the default cap stays below full proof"
@@ -301,6 +315,10 @@ fn accepts_matching_embedding_and_binds_evidence_to_the_challenge() {
     assert_eq!(raw["liveness_score"].as_f64().unwrap(), f64::from(0.95_f32));
     assert_eq!(raw["captured_at_ms"].as_u64().unwrap(), CAPTURED_AT_MS);
     assert_eq!(raw["embedding_len"].as_u64().unwrap(), 3);
+    assert!(
+        raw["injection_detected"].is_null(),
+        "an unreported injection verdict is audited as null, not false"
+    );
     assert!(raw.get("reason").is_none());
     assert_eq!(raw["bbox"], Value::from(vec![10.0_f32, 20.0, 100.0, 100.0]));
 
@@ -431,6 +449,8 @@ fn rejects_low_liveness_and_flags_the_presentation_attack() {
             .anti_spoof
             .expect("a liveness failure must carry an anti-spoof signal");
         assert_eq!(anti_spoof.replay_detected, Some(true));
+        assert_eq!(anti_spoof.liveness_passed, Some(false));
+        assert_eq!(anti_spoof.injection_detected, None);
         assert_eq!(anti_spoof.mock_location_detected, None);
         assert_eq!(anti_spoof.velocity_anomaly, None);
         assert!(
@@ -520,6 +540,144 @@ fn capture_at_max_age_boundary_is_accepted() {
         evidence.anti_spoof.as_ref().unwrap().liveness_passed,
         Some(true)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Digital injection (capture-pipeline integrity)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn accepts_capture_with_reported_clean_injection_verdict() {
+    let (provider, _) = provider_for(face_with_injection(Some(false)), good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.liveness_passed, Some(true));
+    assert_eq!(
+        anti_spoof.injection_detected,
+        Some(false),
+        "a reported clean verdict is passed through"
+    );
+    assert_eq!(raw(&evidence)["injection_detected"], Value::Bool(false));
+    assert!(raw(&evidence).get("reason").is_none());
+}
+
+#[test]
+fn rejects_injected_capture_fail_closed() {
+    let (provider, source) = provider_for(face_with_injection(Some(true)), good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "injection_detected");
+    assert_eq!(raw(&evidence)["injection_detected"], Value::Bool(true));
+    // The injected capture is rejected before the face match is computed.
+    assert!(raw(&evidence).get("cosine_similarity").is_none());
+    let anti_spoof = evidence
+        .anti_spoof
+        .expect("an injected capture must carry anti-spoof signals");
+    assert_eq!(anti_spoof.injection_detected, Some(true));
+    assert_eq!(anti_spoof.liveness_passed, Some(false));
+    assert_eq!(
+        anti_spoof.replay_detected, None,
+        "injection is a capture-pipeline attack, not a replayed presentation"
+    );
+    assert!(source.calls().is_empty());
+}
+
+#[test]
+fn injection_rejection_precedes_liveness_match_and_vps() {
+    // A matching face with high liveness and an in-bounds VPS fix would
+    // otherwise be accepted; the injection verdict wins and VPS is not read.
+    let source = Arc::new(
+        MockCvSource::with_face(face_with_injection(Some(true)))
+            .with_localization(localization([10.0, 20.0, 30.0])),
+    );
+    let provider = provider_with(source.clone(), vps_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "injection_detected");
+    assert_eq!(evidence.anti_spoof.unwrap().injection_detected, Some(true));
+    assert!(source.calls().is_empty());
+
+    // Low liveness and an empty embedding are reported as injection too: a
+    // tampered capture is the strongest, earliest reason.
+    let mut low_liveness = face_with_injection(Some(true));
+    low_liveness.liveness_score = 0.0;
+    let (provider, _) = provider_for(low_liveness, good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_eq!(raw_reason(&evidence), "injection_detected");
+    assert_eq!(
+        raw(&evidence)["liveness_score"].as_f64().unwrap(),
+        0.0,
+        "the observed score is still audited"
+    );
+
+    let mut empty = face_with_injection(Some(true));
+    empty.embedding.clear();
+    let (provider, _) = provider_for(empty, good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_eq!(raw_reason(&evidence), "injection_detected");
+    assert_eq!(raw(&evidence)["embedding_len"].as_u64().unwrap(), 0);
+}
+
+#[test]
+fn require_injection_check_rejects_unreported_verdict() {
+    let strict = CvProviderConfig {
+        require_injection_check: true,
+        ..good_config()
+    };
+    assert!(strict.validate().is_ok());
+    assert!(strict.sanitized().require_injection_check);
+
+    let (provider, source) = provider_for(good_face(), strict);
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "injection_check_missing");
+    assert!(raw(&evidence)["injection_detected"].is_null());
+    let anti_spoof = evidence
+        .anti_spoof
+        .expect("a missing required injection verdict must be flagged");
+    assert_eq!(anti_spoof.injection_detected, None);
+    assert_eq!(anti_spoof.liveness_passed, Some(false));
+    assert!(source.calls().is_empty());
+}
+
+#[test]
+fn require_injection_check_accepts_reported_clean_and_rejects_detected() {
+    let strict = CvProviderConfig {
+        require_injection_check: true,
+        ..good_config()
+    };
+
+    let (provider, _) = provider_for(face_with_injection(Some(false)), strict.clone());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.liveness_passed, Some(true));
+    assert_eq!(anti_spoof.injection_detected, Some(false));
+
+    let (provider, _) = provider_for(face_with_injection(Some(true)), strict);
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "injection_detected");
+    assert_eq!(evidence.anti_spoof.unwrap().injection_detected, Some(true));
+}
+
+#[test]
+fn injection_check_is_opt_in_by_default() {
+    // The default config does not require an injection verdict, so a source
+    // that never reports one still accepts — but never claims a clean verdict.
+    assert!(!CvProviderConfig::default().require_injection_check);
+    let (provider, _) = provider_for(good_face(), good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().injection_detected,
+        None
+    );
+    assert!(raw(&evidence)["injection_detected"].is_null());
 }
 
 // ---------------------------------------------------------------------------
@@ -977,6 +1135,7 @@ fn valid_configs_pass_validation() {
         position_radius_m: Some(0.001),
         max_capture_age_ms: 1,
         base_confidence: 0.0,
+        require_injection_check: false,
     };
     assert!(extremes.validate().is_ok());
 
@@ -988,6 +1147,7 @@ fn valid_configs_pass_validation() {
         position_radius_m: None,
         max_capture_age_ms: u64::MAX,
         base_confidence: 1.0,
+        require_injection_check: true,
     };
     assert!(upper.validate().is_ok());
 }

@@ -49,6 +49,9 @@ fn fix(latitude: f64, longitude: f64) -> GnssFix {
         utc_time_ms: 1_000_000,
         satellites_used: 8,
         is_mocked: false,
+        osnma_authenticated: None,
+        constellation_count: None,
+        mean_cn0_dbhz: None,
     }
 }
 
@@ -248,4 +251,85 @@ fn invalid_config_sanitized_keeps_confidence_finite() {
     let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
     assert!(evidence.confidence.is_finite());
     assert!((0.0..=1.0).contains(&evidence.confidence));
+}
+
+fn confidence_for(fix: GnssFix) -> f64 {
+    provider(vec![fix], 1_000_000)
+        .verify(&radius_challenge(p0(), 100.0))
+        .unwrap()
+        .confidence
+}
+
+#[test]
+fn osnma_unauthenticated_downgrades_confidence_and_is_recorded() {
+    let baseline = confidence_for(fix(0.0001, 0.0));
+
+    let mut unauthenticated = fix(0.0001, 0.0);
+    unauthenticated.osnma_authenticated = Some(false);
+    let p = provider(vec![unauthenticated], 1_000_000);
+    let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
+    assert!(evidence.confidence < baseline);
+    let raw = evidence.raw.as_ref().unwrap();
+    assert_eq!(raw["osnma_authenticated"].as_bool(), Some(false));
+}
+
+#[test]
+fn osnma_authenticated_is_recorded_without_raising_the_ceiling() {
+    let baseline = confidence_for(fix(0.0001, 0.0));
+
+    let mut authenticated = fix(0.0001, 0.0);
+    authenticated.osnma_authenticated = Some(true);
+    let p = provider(vec![authenticated], 1_000_000);
+    let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
+    // A client-provided OSNMA "true" is a hint, not a boost above the ceiling.
+    assert_eq!(evidence.confidence, baseline);
+    assert_eq!(
+        evidence.raw.as_ref().unwrap()["osnma_authenticated"].as_bool(),
+        Some(true)
+    );
+}
+
+#[test]
+fn osnma_none_leaves_confidence_and_raw_unchanged() {
+    let baseline = confidence_for(fix(0.0001, 0.0));
+    let p = provider(vec![fix(0.0001, 0.0)], 1_000_000);
+    let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
+    assert_eq!(evidence.confidence, baseline);
+    assert!(!evidence
+        .raw
+        .as_ref()
+        .map(|r| r.contains_key("osnma_authenticated"))
+        .unwrap_or(false));
+}
+
+#[test]
+fn fewer_constellations_downgrades_confidence() {
+    let mut single = fix(0.0001, 0.0);
+    single.constellation_count = Some(1);
+    let mut multi = fix(0.0001, 0.0);
+    multi.constellation_count = Some(3);
+    assert!(confidence_for(single) < confidence_for(multi));
+}
+
+#[test]
+fn weak_cn0_downgrades_confidence() {
+    let mut weak = fix(0.0001, 0.0);
+    weak.mean_cn0_dbhz = Some(20.0);
+    let mut strong = fix(0.0001, 0.0);
+    strong.mean_cn0_dbhz = Some(40.0);
+    assert!(confidence_for(weak) < confidence_for(strong));
+}
+
+#[test]
+fn raw_echoes_client_provided_hints() {
+    let mut f = fix(0.0001, 0.0);
+    f.osnma_authenticated = Some(true);
+    f.constellation_count = Some(2);
+    f.mean_cn0_dbhz = Some(35.0);
+    let p = provider(vec![f], 1_000_000);
+    let evidence = p.verify(&radius_challenge(p0(), 100.0)).unwrap();
+    let raw = evidence.raw.as_ref().unwrap();
+    assert_eq!(raw["osnma_authenticated"].as_bool(), Some(true));
+    assert_eq!(raw["constellation_count"].as_u64(), Some(2));
+    assert_eq!(raw["mean_cn0_dbhz"].as_f64(), Some(35.0));
 }

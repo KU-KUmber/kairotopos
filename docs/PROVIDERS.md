@@ -49,7 +49,7 @@ ceiling; self-asserted sensor claims are capped well below `1.0` by design.
 | `nfc` | challenge-response (near-field) | `base_confidence = 0.95` |
 | `ultrasonic` | challenge-response (self-reported) | `base_confidence = 0.45` |
 | `vlc` | challenge-response (self-reported) | `base_confidence = 0.45` |
-| `cv` | biometric identity | `base_confidence = 0.45` |
+| `cv` | self-asserted local face match (not certified PAD) | `base_confidence = 0.45` |
 | `p2p-witness` | challenge-response (quorum) | `base_confidence = 0.85` |
 | `tee-attest` | integrity factor | `base_confidence = 0.0` (hard cap `0.49`) |
 | `biometric` | device ownership | `base_confidence = 0.45` |
@@ -258,16 +258,45 @@ captured by the camera.
 
 ### `cv` — `kairotopos-provider-cv`
 
-Face embedding match + liveness (PAD) gate + optional visual localization (VPS).
+Face-embedding **local match** + optional visual localization (VPS), with a
+client-side liveness threshold gate and a capture-layer injection verdict.
+**Not a certified PAD** and **not server-re-verifiable** — the server sees a
+client hint only.
 
+- **Scope / PAD vocabulary (ISO/IEC 30107-1/-3)**: the crate uses
+  *presentation attack*, *PAI species*, *APCER* (attack presentations accepted
+  as bona fide) and *BPCER* (bona fide presentations rejected) so a local score
+  is not confused with a tested PAD mechanism. It reports **no APCER/BPCER and
+  no PAD testing level** (levels such as iBeta Level 1/2 are lab-defined by
+  attacker effort and must be named with the tested PAI species and threshold).
+  A PAD claim needs an independent ISO/IEC 30107-3 evaluation of the real
+  capture + model stack. Digital **injection** (virtual camera / synthetic
+  stream) is not a presentation attack and is not visible to the liveness
+  score; it requires capture-pipeline integrity at the source. **CV is
+  local-match only** — for "the device owner is present" prefer `biometric`
+  (Face ID / `BiometricPrompt` `BIOMETRIC_STRONG`).
 - **Source**: `CvSource` — `capture_face()`, `localize_scene(map_id)`.
 - **Config**: `reference_embedding` `[]` (no default — must enroll),
   `min_cosine_similarity` `0.8`, `min_liveness_score` `0.8`,
   `allowed_position`/`position_radius_m` `None` (VPS disabled),
-  `max_capture_age_ms` `5_000`, `base_confidence` `0.45`.
-- **Confidence**: `base_confidence` (`0.45`) on an accepted observation.
+  `max_capture_age_ms` `5_000`, `base_confidence` `0.45`,
+  `require_injection_check` `false` (set `true` to reject captures with no
+  injection verdict).
+- **Confidence**: `base_confidence` (`0.45`) on an accepted local match.
 - **Anti-spoof**: `replay_detected: Some(true)` on a stale/future capture or a
-  liveness (PAD) score below threshold; rejections carry `raw["reason"]`.
+  liveness score below threshold; `injection_detected: Some(true)` +
+  `liveness_passed: Some(false)` on an injected capture
+  (`raw["reason"] = "injection_detected"`), which is rejected before any other
+  check. `None` stays "not reported", never "clean"
+  (`raw["reason"] = "injection_check_missing"` when `require_injection_check`
+  is set). On accept, `anti_spoof` carries `liveness_passed: Some(true)` and
+  the source's `injection_detected` verdict (`Some(false)` only if reported).
+  Rejections carry `raw["reason"]`.
+- **What it reveals**: `raw` holds `liveness_score`, `injection_detected`,
+  `captured_at_ms`, `bbox`, `embedding_len`, `cosine_similarity` + thresholds,
+  and the VPS map/position/orientation/confidence/distance when VPS runs. The
+  embedding is never copied. When VPS is configured the localized position is
+  part of the signed evidence.
 
 ### `p2p-witness` — `kairotopos-provider-p2p-witness`
 
