@@ -6,6 +6,7 @@
 
 pub mod challenge;
 pub mod error;
+pub mod evidence;
 pub mod payload;
 pub mod policy;
 pub mod provider;
@@ -16,8 +17,9 @@ pub mod verifier;
 
 pub use challenge::{create_challenge_id, validate_challenge, ChallengeBuilder};
 pub use error::{Error, Result};
+pub use evidence::{EvidenceStatus, EvidenceVerdict, EvidenceVerifier};
 pub use payload::canonicalize_payload;
-pub use policy::{Policy, PolicyEngine, Rule, WeightedEntry};
+pub use policy::{policy_hash, Policy, PolicyEngine, ProviderRule, Rule, WeightedEntry};
 pub use provider::{AvailabilityReport, PermissionReport, PresenceProvider, ProviderRegistry};
 pub use signer::{Ed25519Signer, Ed25519Verifier, ED25519_ALGORITHM};
 pub use types::*;

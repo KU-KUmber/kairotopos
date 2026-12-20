@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use kairotopos_core::policy::{Policy, PolicyEngine, Rule};
+use kairotopos_core::policy::{policy_hash, Policy, PolicyEngine, Rule};
 use kairotopos_core::types::{EvidenceKind, PresenceDecision, PresenceEvidence};
 
 fn evidence(provider_id: &str, confidence: f64) -> PresenceEvidence {
@@ -154,4 +154,30 @@ fn weighted_node_rejects_non_finite_weights() {
     ]));
     let result = engine.evaluate(&policy, &map(&[("a", 1.0)]), false);
     assert_eq!(result.confidence, 0.0);
+}
+
+#[test]
+fn policy_hash_is_deterministic_and_sensitive() {
+    let base = policy(Rule::provider("gnss"));
+    let h1 = policy_hash(&base).unwrap();
+    let h2 = policy_hash(&base).unwrap();
+    assert_eq!(h1, h2);
+
+    // Any structural change changes the hash.
+    let mut changed_rule = base.clone();
+    changed_rule.rule = Rule::provider("ble");
+    assert_ne!(h1, policy_hash(&changed_rule).unwrap());
+
+    let mut changed_threshold = base.clone();
+    changed_threshold.threshold = Some(0.9);
+    assert_ne!(h1, policy_hash(&changed_threshold).unwrap());
+
+    let mut changed_fallback = base.clone();
+    changed_fallback.fallbacks = vec!["ble".to_string()];
+    assert_ne!(h1, policy_hash(&changed_fallback).unwrap());
+
+    // A non-finite threshold is not hashable (serde_json rejects NaN/inf).
+    let mut nan = base.clone();
+    nan.threshold = Some(f64::NAN);
+    assert!(policy_hash(&nan).is_err());
 }

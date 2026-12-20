@@ -1018,6 +1018,7 @@ dependencies = [
  "rand",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -1219,7 +1220,9 @@ name = "kairotopos-verifier"
 version = "0.1.0"
 dependencies = [
  "kairotopos-core",
+ "kairotopos-provider-zk-location",
  "kairotopos-totp",
+ "serde_json",
 ]
 
 [[package]]

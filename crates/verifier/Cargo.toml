@@ -11,3 +11,7 @@ authors.workspace = true
 [dependencies]
 kairotopos-core.workspace = true
 kairotopos-totp.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+kairotopos-provider-zk-location.workspace = true

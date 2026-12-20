@@ -29,7 +29,10 @@ use ark_bls12_381::Bls12_381;
 use ark_groth16::{prepare_verifying_key, Groth16, PreparedVerifyingKey, Proof, VerifyingKey};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_snark::SNARK;
-use kairotopos_core::types::{EvidenceKind, GeoPoint, PresenceChallenge, PresenceEvidence};
+use kairotopos_core::evidence::{EvidenceVerdict, EvidenceVerifier};
+use kairotopos_core::types::{
+    EvidenceKind, GeoPoint, PresenceChallenge, PresenceEvidence, ProviderId,
+};
 use kairotopos_core::{Error, Result};
 
 use crate::binding::{challenge_binding_hash, polygon_hash, HASH_LEN};
@@ -226,5 +229,30 @@ impl ZkLocationVerifier {
             return false;
         };
         self.verify_challenge_proof(&proof, challenge)
+    }
+}
+
+impl EvidenceVerifier for ZkLocationVerifier {
+    fn provider_id(&self) -> ProviderId {
+        PROVIDER_ID.to_string()
+    }
+
+    fn verify(
+        &self,
+        evidence: &PresenceEvidence,
+        challenge: &PresenceChallenge,
+    ) -> EvidenceVerdict {
+        if self.verify_evidence(evidence, challenge) {
+            EvidenceVerdict::Pass
+        } else {
+            EvidenceVerdict::Fail("zk-location proof verification failed".to_string())
+        }
+    }
+}
+
+impl ZkLocationVerifier {
+    /// Wrap this verifier as a server-side evidence re-verification hook.
+    pub fn into_evidence_verifier(self) -> std::sync::Arc<dyn EvidenceVerifier> {
+        std::sync::Arc::new(self)
     }
 }

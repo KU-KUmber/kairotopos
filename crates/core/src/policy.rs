@@ -2,26 +2,30 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result};
 use crate::types::{
     Contribution, EvaluationResult, PresenceDecision, PresenceEvidence, ProviderId,
 };
 
 /// A leaf rule referencing a single provider.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProviderRule {
     pub provider_id: ProviderId,
     pub weight: Option<f64>,
 }
 
 /// A weighted child inside a `Rule::Weighted` node.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WeightedEntry {
     pub rule: Rule,
     pub weight: Option<f64>,
 }
 
 /// Recursive rule tree that composes providers with logic operators.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Rule {
     /// Leaf referencing a single provider.
     Provider(ProviderRule),
@@ -46,7 +50,7 @@ impl Rule {
 }
 
 /// A named policy combining a rule tree with an accept threshold and fallbacks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Policy {
     pub id: String,
     pub rule: Rule,
@@ -260,5 +264,52 @@ fn describe(
             "insufficient: only {active} provider(s) contributed (minimum {})",
             min_contributors.unwrap_or(0)
         ),
+    }
+}
+
+/// SHA-256 commitment to a policy's canonical serialization.
+///
+/// Used by the server to bind a challenge to the exact policy it will later
+/// evaluate, so a policy cannot be silently swapped between issue and verify.
+///
+/// The serialization is `serde_json::to_string(&policy)`: deterministic because
+/// `Policy` contains only declaration-ordered fields and `Vec`s (no maps), and
+/// because `f64`/`usize` serialize losslessly. **Migration note:** this should be
+/// moved to RFC 8785 JSON Canonicalization Scheme (JCS) with P0-3 so the hash is
+/// stable across JSON encoders, not just this one.
+///
+/// Returns an error when the policy contains a non-finite `f64` (a NaN or
+/// infinite threshold/weight). `serde_json` would serialize such a value as
+/// `null`, which collides with a `None` threshold/weight and would make two
+/// different policies hash identically; a non-finite policy is therefore
+/// rejected outright.
+pub fn policy_hash(policy: &Policy) -> Result<[u8; 32]> {
+    if !policy_has_finite_floats(policy) {
+        return Err(Error::Serialization(
+            "policy contains a non-finite float and cannot be hashed".to_string(),
+        ));
+    }
+    let canonical = serde_json::to_string(policy)
+        .map_err(|e| Error::Serialization(format!("policy serialization failed: {e}")))?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    Ok(hasher.finalize().into())
+}
+
+/// Whether every `f64` in the policy (threshold and every rule weight) is finite.
+fn policy_has_finite_floats(policy: &Policy) -> bool {
+    policy.threshold.is_none_or(f64::is_finite) && rule_has_finite_floats(&policy.rule)
+}
+
+fn rule_has_finite_floats(rule: &Rule) -> bool {
+    match rule {
+        Rule::Provider(ProviderRule { weight, .. }) => weight.is_none_or(f64::is_finite),
+        Rule::All(rules) | Rule::Any(rules) => rules.iter().all(rule_has_finite_floats),
+        Rule::Weighted(entries) => entries.iter().all(|entry| {
+            entry.weight.is_none_or(f64::is_finite) && rule_has_finite_floats(&entry.rule)
+        }),
+        Rule::Threshold { threshold, rule } => {
+            threshold.is_finite() && rule_has_finite_floats(rule)
+        }
     }
 }

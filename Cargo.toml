@@ -50,6 +50,7 @@ uniffi = "0.28"
 kairotopos-core = { path = "crates/core" }
 kairotopos-geo = { path = "crates/geo" }
 kairotopos-totp = { path = "crates/totp" }
+kairotopos-provider-zk-location = { path = "crates/provider-zk-location" }
 
 [profile.release]
 lto = true

@@ -1,8 +1,28 @@
 //! # kairotopos-verifier
 //!
-//! Server-side validation for Kairotopos: verifies the integrity and freshness
-//! of a [`SignedPresencePayload`] produced by the client SDK, and validates
-//! TOTP tokens against a shared secret.
+//! Server-side validation for Kairotopos: verifies the integrity and freshness of a [`SignedPresencePayload`] produced by the client SDK, and validates TOTP tokens against a shared secret.
+//!
+//! The legacy [`PresencePayloadVerifier`] is a stateless "signature + freshness + decision" check.
+//!
+//! The newer [`ServerVerifier`] is the stateful, server-authoritative layer: it issues challenges, consumes nonces exactly once, binds audience, subject, action and policy, re-verifies evidence, and re-evaluates the server-side policy.
+
+pub mod hooks;
+pub mod issue;
+pub mod policy_registry;
+pub mod server;
+pub mod store;
+
+pub use hooks::{
+    NfcSdmEvidenceVerifier, P2pWitnessEvidenceVerifier, QrTotpEvidenceVerifier,
+    TeeAttestEvidenceVerifier,
+};
+pub use issue::{ChallengeIssuer, POLICY_ID_METADATA_KEY};
+pub use policy_registry::PolicyRegistry;
+pub use server::{
+    KeyRegistry, MapKeyRegistry, ServerVerificationResult, ServerVerifier, SingleKeyRegistry,
+    VerifyContext,
+};
+pub use store::{ChallengeRecord, ChallengeStore, InMemoryChallengeStore};
 
 use kairotopos_core::challenge::{system_time_ms, validate_challenge};
 use kairotopos_core::signer::{Ed25519Verifier, ED25519_ALGORITHM};
