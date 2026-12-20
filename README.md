@@ -9,12 +9,11 @@ verifying that a *subject is physically present at a given point in space*. It
 fuses heterogeneous hardware and network sensors behind a uniform
 `PresenceProvider` trait and a pluggable **Policy Engine** (Sensor Fusion).
 
-> **Status:** the full provider suite (including `zk-location`), the FFI domain
-> mapping, and the stateful server-authoritative verifier are implemented and
-> tested. Per-provider API details (source traits, config defaults, confidence
-> ceilings, anti-spoof signals) live in
-> [`docs/PROVIDERS.md`](./docs/PROVIDERS.md); the server model is documented in
-> [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
+> **Status:** complete — 25 crates (18 providers + `core`, `geo`, `totp`,
+> `attestation`, `camara`, `verifier`, `ffi`), 694 passing tests, and full
+> Swift/Kotlin bindings (uniffi 0.33, 8 `*Source` bridges). Per-provider API
+> details live in [`docs/PROVIDERS.md`](./docs/PROVIDERS.md); the server model is
+> in [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
 
 ## Why Proof of Presence?
 
@@ -79,12 +78,17 @@ flowchart LR
 | [`kairotopos-provider-biometric`](./crates/provider-biometric) | Biometric: OS device-ownership factor | ✅ implemented |
 | [`kairotopos-provider-zk-location`](./crates/provider-zk-location) | ZK: Groth16 geofence-membership proof (server re-verified) | ✅ implemented |
 | [`kairotopos-verifier`](./crates/verifier) | Stateful server verifier: challenge store + policy + evidence re-verification | ✅ implemented |
-| [`kairotopos-ffi`](./crates/ffi) | uniffi-rs bindings: full domain mapping + GNSS callback bridge | ✅ implemented |
+| [`kairotopos-attestation`](./crates/attestation) | Hardware attestation (App Attest + Play Integrity): X.509 chain, EAT/EAR, JWKS, DeviceCheck | ✅ implemented |
+| [`kairotopos-camara`](./crates/camara) | CAMARA Device Location Verification adapter (server-side corroboration) | ✅ implemented |
+| [`kairotopos-ffi`](./crates/ffi) | uniffi-rs 0.33 bindings: full domain mapping + 8 `*Source` callback bridges | ✅ implemented |
 
 `kairotopos-ffi` maps the full core domain (challenge, policy, evidence, payload,
-signing) and adds a GNSS `*Source` callback bridge — see
+signing) on **uniffi 0.33** and adds **8 `*Source` callback bridges** — GNSS,
+BLE, Wi-Fi, UWB, NFC, tee-attest, ultrasonic, biometric — see
 [`crates/ffi/README.md`](./crates/ffi/README.md) for the exported operations and
-the JSON encodings (`metadata_json`, `raw_json`, `rule_json`).
+the JSON encodings (`metadata_json`, `raw_json`, `rule_json`). The generated
+Swift/Kotlin sources are checked in under [`bindings/swift`](./bindings/swift)
+and [`bindings/kotlin`](./bindings/kotlin); see [`docs/BINDINGS.md`](./docs/BINDINGS.md).
 
 `kairotopos-verifier` also ships a **stateful, server-authoritative**
 [`ServerVerifier`](./crates/verifier/src/server.rs): it issues challenges into a
@@ -280,6 +284,21 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 - `provider-biometric` — local device ownership via fingerprint/FaceID. ✅
 - `provider-zk-location` — zero-knowledge proof of being inside a polygon without revealing coordinates. ✅
 
+## Documentation
+
+- [`docs/PROVIDERS.md`](./docs/PROVIDERS.md) — per-provider API reference (source traits, config defaults, confidence ceilings, anti-spoof signals).
+- [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md) — stateful, server-authoritative verifier (`ServerVerifier`, `ChallengeStore`, `PolicyRegistry`).
+- [`docs/SECURITY-MODEL.md`](./docs/SECURITY-MODEL.md) — normative threat model & security claims.
+- [`docs/ATTESTATION.md`](./docs/ATTESTATION.md) — hardware-bound signing + App Attest / Play Integrity verification.
+- [`docs/ATTESTATION-BREADTH.md`](./docs/ATTESTATION-BREADTH.md) — attestation breadth: EAT/EAR, key rotation, OEM fallbacks.
+- [`docs/PRIVACY.md`](./docs/PRIVACY.md) — privacy & redaction in the signed payload.
+- [`docs/SECURE-RANGING.md`](./docs/SECURE-RANGING.md) — real distance bounding for UWB / Wi-Fi RTT / BLE.
+- [`docs/CAMARA.md`](./docs/CAMARA.md) — CAMARA / GSMA Device Location Verification adapter.
+- [`docs/H3-ZK.md`](./docs/H3-ZK.md) — H3-based ZK geofence-membership evaluation.
+- [`docs/BINDINGS.md`](./docs/BINDINGS.md) — generated Swift/Kotlin bindings.
+- [`docs/ZK-LOCATION.md`](./docs/ZK-LOCATION.md) — zk-location provider design & implementation.
+- [`docs/RESEARCH.md`](./docs/RESEARCH.md) — technology landscape & action list.
+
 ## Repository layout
 
 ```text
@@ -287,6 +306,10 @@ kairotopos/
 ├── .github/workflows/ci.yml
 ├── Cargo.toml            # workspace
 ├── rustfmt.toml
+├── bindings/             # generated Swift/Kotlin (uniffi 0.33)
+│   ├── swift/
+│   └── kotlin/
+├── docs/                 # design & reference docs
 └── crates/
     ├── core/                # platform-agnostic kernel
     ├── geo/                 # pure geospatial math
@@ -309,6 +332,8 @@ kairotopos/
     ├── provider-tee-attest/
     ├── provider-biometric/
     ├── provider-zk-location/  # Groth16 geofence proof
+    ├── attestation/         # App Attest + Play Integrity verification
+    ├── camara/              # CAMARA DLV adapter
     ├── verifier/            # server-side validation
     └── ffi/                 # uniffi-rs bindings
 ```

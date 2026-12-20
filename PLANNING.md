@@ -4,8 +4,9 @@ Multi-factor Proof of Presence (PoP) SDK: Rust core + Swift/Kotlin bindings (uni
 
 ## Status
 
-- ✅ **M0 — Rust rewrite**: Cargo workspace (`core`, `totp`, `provider-qr-dynamic`,
-  `verifier`, `ffi`), Ed25519 signing, 31 tests, CI green.
+- ✅ **Complete** — all milestones M0–M11 shipped: 25 crates (18 providers +
+  `core`, `geo`, `totp`, `attestation`, `camara`, `verifier`, `ffi`), 694
+  passing tests, full Swift/Kotlin bindings (uniffi 0.33, 8 `*Source` bridges).
 
 ## Architecture principle
 
@@ -26,19 +27,23 @@ deterministic and unit-testable, while hardware access lives at the edge:
 
 ## Milestones (build order)
 
-| # | Milestone | Kind | Notes |
-| --- | --- | --- | --- |
-| M1 | Provider framework + decisions | — | lock async model, `*Source` pattern, FFI timing |
-| M2 | `provider-gnss` | pure-logic + `GnssSource` | geofence (radius/polygon), `isMocked`, velocity anomaly |
-| M3 | `provider-ble` | logic + `BleSource` | iBeacon/Eddystone parse, RSSI distance, GATT challenge-response |
-| M4 | `provider-wifi` | logic + `WifiSource` | BSSID match, fingerprint, Wi-Fi RTT |
-| M5 | `provider-uwb` | native | ToF distance/angle, relay protection |
-| M6 | `provider-nfc` | native | NDEF + NTAG 424 DNA |
-| M7 | `provider-cellular` | native | Cell ID / LAC-TAC / Timing Advance |
-| M8 | `provider-ip-net` | logic | ASN/BGP, RTT, VPN/proxy detection |
-| M9 | audio & visual | native | ultrasonic, vlc, cv |
-| M10 | sensors & environment | native | imu, baro, ambient |
-| M11 | social/hardware/crypto | mixed | p2p-witness, tee-attest, biometric, zk-location |
+| # | Milestone | Kind | Notes | Status |
+| --- | --- | --- | --- | --- |
+| M1 | Provider framework + decisions | — | lock async model, `*Source` pattern, FFI timing | ✅ |
+| M2 | `provider-gnss` | pure-logic + `GnssSource` | geofence (radius/polygon), `isMocked`, velocity anomaly | ✅ |
+| M3 | `provider-ble` | logic + `BleSource` | iBeacon/Eddystone parse, RSSI distance, GATT challenge-response | ✅ |
+| M4 | `provider-wifi` | logic + `WifiSource` | BSSID match, fingerprint, Wi-Fi RTT | ✅ |
+| M5 | `provider-uwb` | native | ToF distance/angle, relay protection | ✅ |
+| M6 | `provider-nfc` | native | NDEF + NTAG 424 DNA | ✅ |
+| M7 | `provider-cellular` | native | Cell ID / LAC-TAC / Timing Advance | ✅ |
+| M8 | `provider-ip-net` | logic | ASN/BGP, RTT, VPN/proxy detection | ✅ |
+| M9 | audio & visual | native | ultrasonic, vlc, cv | ✅ |
+| M10 | sensors & environment | native | imu, baro, ambient | ✅ |
+| M11 | social/hardware/crypto | mixed | p2p-witness, tee-attest, biometric, zk-location | ✅ |
+
+Post-milestone additions (tracked as P0/P1 in [`docs/RESEARCH.md`](./docs/RESEARCH.md)):
+`attestation` (App Attest + Play Integrity, P0-2), `camara` (CAMARA DLV, P1-4),
+and the 8-bridge `ffi` + generated bindings ([`docs/BINDINGS.md`](./docs/BINDINGS.md)).
 
 ## Roles (subagents)
 

@@ -7,7 +7,7 @@ Date: 2026-12-20 (day 2). Everything is pushed to `main` at `b31f568`.
 - Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
   `cargo test --workspace` ✓ (694 passed) · `cargo build --workspace --release` ✓.
 - CI green on GitHub Actions.
-- 26 crates: 18 providers + core, geo, totp, verifier, ffi, attestation, camara.
+- 25 crates: 18 providers + core, geo, totp, attestation, camara, verifier, ffi.
 
 ## Done — research P0 (all) + P1
 

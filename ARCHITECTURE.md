@@ -6,11 +6,12 @@ contracts are, how data flows end-to-end, and the rules every provider must
 follow. The *roadmap and build order* live in [`PLANNING.md`](./PLANNING.md);
 team roles and handoff protocol live in [`TEAM.md`](./TEAM.md).
 
-> **Status note.** The workspace currently contains seven crates: `core`,
-> `geo`, `totp`, `provider-qr-dynamic`, `provider-gnss`, `verifier`, `ffi`.
-> `geo` and `provider-gnss` are the most recent additions; `provider-gnss` is
-> the reference implementation of the injectable-`*Source` pattern described
-> below. Remaining providers follow the same pattern.
+> **Status note.** The workspace contains **25 crates** — 18 providers
+> (`provider-*`), plus `core`, `geo`, `totp`, `attestation`, `camara`,
+> `verifier` and `ffi` — with 694 passing tests. `provider-gnss` remains the
+> reference implementation of the injectable-`*Source` pattern described below.
+> Server-side evidence re-verification and the stateful `ServerVerifier` are
+> documented in [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
 
 ---
 
@@ -21,9 +22,13 @@ team roles and handoff protocol live in [`TEAM.md`](./TEAM.md).
 ```text
 kairotopos/
 ├── Cargo.toml                 # workspace members + shared dependency versions
+├── bindings/                  # generated Swift/Kotlin (uniffi 0.33)
+│   ├── swift/
+│   └── kotlin/
+├── docs/                      # design & reference docs
 └── crates/
     ├── core/                  # platform-agnostic kernel (no hardware, no tokio)
-    │   ├── src/{lib,types,error,challenge,provider,policy,verifier,payload,signer,util}.rs
+    │   ├── src/{lib,types,error,challenge,provider,policy,verifier,payload,signer,util,evidence,privacy}.rs
     │   └── tests/{challenge,policy,signer,verifier}.rs
     ├── geo/                   # pure geospatial math shared by providers
     │   └── src/lib.rs, tests/geo.rs
@@ -31,8 +36,26 @@ kairotopos/
     │   └── src/lib.rs, tests/totp.rs
     ├── provider-qr-dynamic/   # ✅ dynamic QR + TOTP provider
     ├── provider-gnss/         # ✅ GNSS provider (reference *Source pattern)
-    ├── verifier/              # server-side payload + TOTP validation
-    └── ffi/                   # uniffi-rs → Swift / Kotlin bindings (scaffolded)
+    ├── provider-ble/          # ✅ BLE: iBeacon/Eddystone + GATT challenge-response
+    ├── provider-wifi/         # ✅ Wi-Fi: BSSID + RSSI path-loss + 802.11mc RTT
+    ├── provider-ip-net/       # ✅ IP/network egress (ASN, RTT)
+    ├── provider-cellular/     # ✅ Cellular: trusted cell + timing advance
+    ├── provider-baro/         # ✅ barometric altitude
+    ├── provider-imu/          # ✅ step counting + motion gate
+    ├── provider-ambient/      # ✅ noise/light/temperature cross-check
+    ├── provider-uwb/          # ✅ UWB ToF + azimuth, secure ranging
+    ├── provider-nfc/          # ✅ NFC tap, NDEF nonce + read counter
+    ├── provider-ultrasonic/   # ✅ 18–22 kHz OOK nonce channel
+    ├── provider-vlc/          # ✅ visible light code
+    ├── provider-cv/           # ✅ face match + liveness + VPS
+    ├── provider-p2p-witness/  # ✅ Ed25519 co-presence quorum
+    ├── provider-tee-attest/   # ✅ App Attest / Play Integrity integrity factor
+    ├── provider-biometric/    # ✅ OS device-ownership factor
+    ├── provider-zk-location/  # ✅ Groth16 geofence-membership proof
+    ├── attestation/           # ✅ server-side App Attest / Play Integrity verification
+    ├── camara/                # ✅ CAMARA DLV corroboration adapter
+    ├── verifier/              # stateful server verifier (challenge store + policy + evidence)
+    └── ffi/                   # uniffi 0.33 → Swift / Kotlin, 8 *Source bridges
 ```
 
 ### 1.2 Dependency graph
@@ -86,15 +109,21 @@ flowchart LR
   and/or `totp`. They are **pure logic**: no OS, no hardware, no `ffi`
   dependency. The *production* sensor access lives in native Swift/Kotlin code
   that implements the provider's `*Source` trait.
-- `kairotopos-verifier` (server side) depends only on `core` + `totp` — it does
-  not depend on any provider.
-- `kairotopos-ffi` depends only on `core` + `totp` today; it will later map
-  the full domain (see §6).
+- `kairotopos-verifier` (server side) depends on `core` + `totp`; it hosts the
+  stateful `ServerVerifier` (challenge store, policy registry, evidence hooks).
+- `kairotopos-attestation` (server side) depends on `core` (+ crypto crates):
+  App Attest / Play Integrity verification, X.509 chains, EAT/EAR mapping,
+  JWKS rotation, and the DeviceCheck seam.
+- `kairotopos-camara` (server side) depends on `core`: a `CorroborationSource`
+  adapter for CAMARA Device Location Verification.
+- `kairotopos-ffi` depends on `core` + `totp` + the provider crates it bridges
+  (GNSS, BLE, Wi-Fi, UWB, NFC, tee-attest, ultrasonic, biometric) on uniffi
+  0.33 (see §6).
 
 The workspace manifest is [`Cargo.toml`](./Cargo.toml); shared dependency
 versions are declared once under `[workspace.dependencies]` (serde,
 serde_json, thiserror, base64, ed25519-dalek, rand, hmac, sha1, sha2, uuid,
-uniffi).
+uniffi 0.33).
 
 ---
 
@@ -125,8 +154,9 @@ pub type TimestampMs = u64;    // Unix milliseconds
 | `PresencePayload` | `schema`, `challenge`, `result`, `issued_at`, `expires_at` | signable attestation |
 | `SignedPresencePayload` | `payload`, `algorithm`, `key_id`, `signature` | payload + Ed25519 signature |
 
-Enums: `EvidenceKind` (one variant per provider, e.g. `Gnss`, `Ble`, `Qr`,
-`Custom`, …), `PresenceDecision` (`Accepted` / `Rejected` / `Insufficient`).
+Enums: `EvidenceKind` (one variant per provider plus `NetworkLocation` for
+server-side corroboration, e.g. `Gnss`, `Ble`, `Qr`, `Custom`, …),
+`PresenceDecision` (`Accepted` / `Rejected` / `Insufficient`).
 
 `PAYLOAD_SCHEMA = "kairotopos.attestation/v1"` identifies the attestation
 format.
@@ -223,6 +253,28 @@ Conventions every provider must follow (see also §5):
   `now_ms`) and `validate_challenge` (nonce length, expiry > issue, clock-skew
   window). `create_challenge_id()` is a UUIDv4.
 
+### 2.7 Server-side evidence contracts & privacy
+
+[`crates/core/src/evidence.rs`](./crates/core/src/evidence.rs) defines the two
+server-side contracts:
+
+- `EvidenceVerifier` — re-checks client evidence the server can verify
+  cryptographically (ZK proofs, attestation assertions, MACs). Its
+  `verify_with_payload(..)` overload lets hooks bind attestation to the full
+  canonical payload (App Attest `clientDataHash` / Play Integrity `requestHash`),
+  not just the challenge nonce.
+- `CorroborationSource` — produces **new** server-authored evidence the client
+  never saw (e.g. operator network data). The `camara` crate implements it; the
+  `ServerVerifier` queries it between evidence re-verification and policy
+  re-evaluation and admits its result with server-computed confidence.
+
+[`crates/core/src/privacy.rs`](./crates/core/src/privacy.rs) exposes
+`PrivacyProfile` / `FieldAction` and `redact_evidence` / `redact_contributions`
+for limiting what the signed payload leaks (see
+[`docs/PRIVACY.md`](./docs/PRIVACY.md)). The `attestation` crate's
+[`eat`](../crates/attestation/src/eat.rs) module maps verification outcomes to
+EAT/EAR-shaped claims (see [`docs/ATTESTATION.md`](./docs/ATTESTATION.md)).
+
 ---
 
 ## 3. End-to-end data flow (concrete types)
@@ -286,9 +338,12 @@ impl PresencePayloadVerifier {
 4. **Sign.** The `PresencePayload` is serialized canonically (§7.1) and signed
    with Ed25519; the signature is base64url-encoded into
    `SignedPresencePayload.signature`.
-5. **Server-verify.** `PresencePayloadVerifier::verify` checks, in order:
-   signature → schema → payload expiry → challenge expiry → decision is
-   `Accepted`. Any failure returns `valid: false` with a reason.
+5. **Server-verify.** The stateless `PresencePayloadVerifier::verify` checks
+   signature → schema → payload/challenge expiry → `decision == Accepted`. The
+   **authoritative** path is the stateful `ServerVerifier` (signature →
+   stored-challenge lookup → single-use nonce consume → audience/subject/action/
+   policy binding → evidence re-verification → server policy re-evaluation); see
+   [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
 
 ---
 
@@ -405,34 +460,40 @@ already complies (primitives + `Option<f64>`/`Option` fields only).
 
 ---
 
-## 6. FFI domain-mapping plan
+## 6. FFI domain mapping & callback bridges
 
-Current bindings: [`crates/ffi/src/lib.rs`](./crates/ffi/src/lib.rs). It is a
-**scaffold** proving the toolchain end-to-end; it exports only
-`new_challenge()`, `totp()`, `check_totp()`, and a trimmed `Challenge` record
-(no `geo`, no `metadata`). The full domain round-trip is the follow-up tracked
-in [`PLANNING.md`](./PLANNING.md#decisions-locked) ("FFI domain mapping done in
-parallel with providers").
+Bindings: [`crates/ffi/src/lib.rs`](./crates/ffi/src/lib.rs), uniffi **0.33**
+(proc-macro mode). The crate maps the full core domain and exports **8
+`*Source` callback bridges** (GNSS, BLE, Wi-Fi, UWB, NFC, tee-attest,
+ultrasonic, biometric), each with a `*_verify` plus a `*_verify_with_config`
+variant, in addition to the domain operations (`create_challenge`,
+`evaluate_policy`, `sign_payload`, …) and the legacy scaffold exports. The
+generated Swift/Kotlin sources are checked in under `bindings/swift` and
+`bindings/kotlin`; see [`crates/ffi/README.md`](./crates/ffi/README.md) and
+[`docs/BINDINGS.md`](./docs/BINDINGS.md).
 
-### 6.1 Planned mapping
+### 6.1 Implemented mapping
 
 | Rust type | uniffi mapping |
 | --- | --- |
-| `PresenceChallenge` | `#[uniffi::Record]` (add `geo`, `metadata` as JSON string) |
+| `PresenceChallenge` | `#[uniffi::Record]` (`geo`, `metadata` as `metadata_json` string) |
 | `GeoPoint`, `GeoHint` | records (`Vec<GeoPoint>` for polygon) |
-| `PresenceEvidence` | record (`raw` and `anti_spoof` as optional fields) |
+| `PresenceEvidence` | record (`raw` → `raw_json`, `anti_spoof` optional) |
 | `AntiSpoofSignals` | record (all-`Option` fields) |
 | `EvaluationResult`, `Contribution`, `PresencePayload`, `SignedPresencePayload` | records |
-| `PresenceDecision`, `EvidenceKind` | fieldless enums |
-| `Error` | flat `FfiError { code: String, message: String }` (thiserror types are not `Send`-mappable as-is) |
+| `PresenceDecision`, `EvidenceKind` | fieldless enums (all variants) |
+| `Error` | rich `FfiError` enum (variant + detail string), not the flat `{ code, message }` originally sketched |
 
-### 6.2 Source-trait bridge mechanism
+### 6.2 Source-trait bridge mechanism (implemented)
 
-uniffi does not export Rust traits directly. The intended bridge is a
-**callback interface**: the FFI crate declares a `#[uniffi::export(callback_interface)]`
-per `*Source` (or a single `SensorCallback` with tagged reads), Swift/Kotlin
-implement it over the real OS APIs, and a thin Rust adapter wraps the callback
-to implement the provider's `*Source` trait. This keeps providers pure-logic
+uniffi does not export Rust traits directly, so each provider's `*Source` has a
+`#[uniffi::export(callback_interface)]` mirror (`GnssSourceCallback`,
+`BleSourceCallback`, `WifiSourceCallback`, `UwbSourceCallback`,
+`NfcSourceCallback`, `TeeAttestSourceCallback`, `UltrasonicSourceCallback`,
+`BiometricSourceCallback`) plus a thin `Callback*Source` adapter. Swift/Kotlin
+implement the callback over the real OS APIs; the adapter implements the
+provider's `*Source` trait, and the exported `*_verify` / `*_verify_with_config`
+functions run the unmodified provider over it. This keeps providers pure-logic
 while letting the native side own hardware access.
 
 ### 6.3 Guidelines
@@ -440,7 +501,8 @@ while letting the native side own hardware access.
 - Map `metadata: BTreeMap<String, Value>` as a JSON `String` on the wire (rule
   §5.3.4), parse/validate on the Rust side.
 - Keep FFI records a mirror of the Rust domain, not a divergent subset (the
-  current scaffold's trimmed `Challenge` is explicitly temporary).
+  trimmed `Challenge` record is now a **legacy** export; new code uses the full
+  `PresenceChallenge` mirror).
 - The FFI crate stays a **binding layer**: it must not contain verification
   logic, which belongs in `core` and the providers.
 
