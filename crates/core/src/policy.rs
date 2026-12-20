@@ -283,13 +283,16 @@ fn describe(
 /// `null`, which collides with a `None` threshold/weight and would make two
 /// different policies hash identically; a non-finite policy is therefore
 /// rejected outright.
+///
+/// `-0.0` and `+0.0` are normalized to `+0.0` before serialization so that
+/// IEEE-754 signed zero does not change the hash.
 pub fn policy_hash(policy: &Policy) -> Result<[u8; 32]> {
     if !policy_has_finite_floats(policy) {
         return Err(Error::Serialization(
             "policy contains a non-finite float and cannot be hashed".to_string(),
         ));
     }
-    let canonical = serde_json::to_string(policy)
+    let canonical = serde_json::to_string(&policy.normalized())
         .map_err(|e| Error::Serialization(format!("policy serialization failed: {e}")))?;
     let mut hasher = Sha256::new();
     hasher.update(canonical.as_bytes());
@@ -311,5 +314,57 @@ fn rule_has_finite_floats(rule: &Rule) -> bool {
         Rule::Threshold { threshold, rule } => {
             threshold.is_finite() && rule_has_finite_floats(rule)
         }
+    }
+}
+
+impl Policy {
+    /// A copy with every `-0.0` float normalized to `+0.0` (used for hashing).
+    fn normalized(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            rule: self.rule.normalized(),
+            threshold: self.threshold.map(normalize_signed_zero),
+            fallbacks: self.fallbacks.clone(),
+            min_contributors: self.min_contributors,
+        }
+    }
+}
+
+impl Rule {
+    /// A copy with every `-0.0` weight/threshold normalized to `+0.0`.
+    fn normalized(&self) -> Self {
+        match self {
+            Rule::Provider(ProviderRule {
+                provider_id,
+                weight,
+            }) => Rule::Provider(ProviderRule {
+                provider_id: provider_id.clone(),
+                weight: weight.map(normalize_signed_zero),
+            }),
+            Rule::All(rules) => Rule::All(rules.iter().map(Rule::normalized).collect()),
+            Rule::Any(rules) => Rule::Any(rules.iter().map(Rule::normalized).collect()),
+            Rule::Weighted(entries) => Rule::Weighted(
+                entries
+                    .iter()
+                    .map(|entry| WeightedEntry {
+                        rule: entry.rule.normalized(),
+                        weight: entry.weight.map(normalize_signed_zero),
+                    })
+                    .collect(),
+            ),
+            Rule::Threshold { threshold, rule } => Rule::Threshold {
+                threshold: normalize_signed_zero(*threshold),
+                rule: Box::new(rule.normalized()),
+            },
+        }
+    }
+}
+
+/// Map `-0.0` to `+0.0` so IEEE-754 signed zero does not change the hash.
+fn normalize_signed_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
     }
 }

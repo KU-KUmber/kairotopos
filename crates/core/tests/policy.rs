@@ -181,3 +181,29 @@ fn policy_hash_is_deterministic_and_sensitive() {
     nan.threshold = Some(f64::NAN);
     assert!(policy_hash(&nan).is_err());
 }
+
+#[test]
+fn policy_hash_normalizes_signed_zero() {
+    // -0.0 and +0.0 in a weight or threshold must hash identically.
+    let neg_weight = policy(Rule::Provider(kairotopos_core::policy::ProviderRule {
+        provider_id: "a".to_string(),
+        weight: Some(-0.0),
+    }));
+    let pos_weight = policy(Rule::Provider(kairotopos_core::policy::ProviderRule {
+        provider_id: "a".to_string(),
+        weight: Some(0.0),
+    }));
+    assert_eq!(
+        policy_hash(&neg_weight).unwrap(),
+        policy_hash(&pos_weight).unwrap()
+    );
+
+    let mut neg_threshold = policy(Rule::provider("a"));
+    neg_threshold.threshold = Some(-0.0);
+    let mut pos_threshold = policy(Rule::provider("a"));
+    pos_threshold.threshold = Some(0.0);
+    assert_eq!(
+        policy_hash(&neg_threshold).unwrap(),
+        policy_hash(&pos_threshold).unwrap()
+    );
+}

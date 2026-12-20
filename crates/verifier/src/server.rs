@@ -6,7 +6,7 @@
 //! policy over that evidence. The client's `EvaluationResult` is advisory and
 //! auditable only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kairotopos_core::challenge::{system_time_ms, validate_challenge};
@@ -105,6 +105,10 @@ pub struct ServerVerifier {
     engine: PolicyEngine,
     max_clock_skew_ms: u64,
     allow_degraded: bool,
+    /// Whether unverifiable client hints (providers without a registered hook)
+    /// may contribute their client-asserted confidence. Off by default: the
+    /// server zeroes their confidence, so they cannot satisfy a policy alone.
+    allow_unverified_hints: bool,
     now_ms: Option<u64>,
 }
 
@@ -122,11 +126,18 @@ impl ServerVerifier {
             engine: PolicyEngine::new(),
             max_clock_skew_ms: 0,
             allow_degraded: false,
+            allow_unverified_hints: false,
             now_ms: None,
         }
     }
 
     /// Register a server-side evidence re-verification hook for a provider id.
+    ///
+    /// The hook map is empty by default, so every unregistered provider is
+    /// [`EvidenceVerdict::NotApplicable`] and — because unverified client hints
+    /// are not authoritative — its confidence is zeroed unless
+    /// [`Self::with_allow_unverified_hints`] opts in. Register a hook for every
+    /// provider whose evidence the server can re-check cryptographically.
     pub fn with_evidence_verifier(mut self, verifier: Arc<dyn EvidenceVerifier>) -> Self {
         self.evidence_verifiers
             .insert(verifier.provider_id(), verifier);
@@ -142,6 +153,13 @@ impl ServerVerifier {
     /// Opt in to accepting degraded verifications (off by default).
     pub fn with_allow_degraded(mut self, value: bool) -> Self {
         self.allow_degraded = value;
+        self
+    }
+
+    /// Opt in to letting unverified client hints (no hook) keep their
+    /// client-asserted confidence. Off by default for fail-closed behavior.
+    pub fn with_allow_unverified_hints(mut self, value: bool) -> Self {
+        self.allow_unverified_hints = value;
         self
     }
 
@@ -200,30 +218,34 @@ impl ServerVerifier {
             ));
         };
 
+        // 3b. The payload must echo exactly the challenge that was issued. The
+        //     client (who owns the signing key) could otherwise swap nonce /
+        //     issued_at / expires_at / audience / geo / metadata to bypass the
+        //     TTL, the geofence, or the cross-RP binding.
+        if payload.challenge != record.challenge {
+            return Ok(rejected("challenge mismatch".to_string()));
+        }
+
         // 4. Nonce consume (atomic single-use). From here on the challenge is
         //    burned even if a later step fails (single-use semantics).
         if !self.store.consume(&payload.challenge.id)? {
             return Ok(rejected("replay: challenge already consumed".to_string()));
         }
 
-        // 5. Freshness.
-        if let Err(e) = validate_challenge(&payload.challenge, now) {
+        // 5. Freshness, checked against the *stored* challenge (authoritative),
+        //    not the payload's copy.
+        if let Err(e) = validate_challenge(&record.challenge, now) {
             return Ok(rejected(format!("invalid challenge: {e}")));
         }
         if now > payload.expires_at.saturating_add(self.max_clock_skew_ms) {
             return Ok(rejected("payload expired".to_string()));
         }
-        if now
-            > payload
-                .challenge
-                .expires_at
-                .saturating_add(self.max_clock_skew_ms)
-        {
+        if now > record.expires_at.saturating_add(self.max_clock_skew_ms) {
             return Ok(rejected("challenge expired".to_string()));
         }
 
-        // 6. Audience binding (anti cross-RP replay).
-        if payload.challenge.audience.as_deref() != Some(ctx.expected_audience.as_str()) {
+        // 6. Audience binding (anti cross-RP replay), against the stored value.
+        if record.challenge.audience.as_deref() != Some(ctx.expected_audience.as_str()) {
             return Ok(rejected("audience mismatch".to_string()));
         }
 
@@ -254,25 +276,47 @@ impl ServerVerifier {
             ));
         }
 
-        // 9. Evidence re-verification. A `Fail` verdict drops the evidence; a
-        //    `Pass` or `NotApplicable` admits it. The status is surfaced in the
-        //    result for audit.
+        // 9. Evidence re-verification. `Pass` admits the evidence with its
+        //    provider-computed confidence. `Fail` drops it and records the
+        //    reason. `NotApplicable` (no hook) is admitted with its confidence
+        //    zeroed unless `allow_unverified_hints` opts in — an unverified
+        //    client hint must never be the basis of an accept on its own.
         let mut evidence_status = Vec::new();
         let mut evidence: HashMap<ProviderId, PresenceEvidence> = HashMap::new();
+        let mut errors: HashMap<ProviderId, String> = HashMap::new();
+        let mut seen: HashSet<ProviderId> = HashSet::new();
         for contribution in &payload.result.contributions {
             let Some(item) = &contribution.evidence else {
                 continue;
             };
+            if !seen.insert(item.provider_id.clone()) {
+                return Ok(rejected(format!(
+                    "duplicate evidence for provider_id '{}'",
+                    item.provider_id
+                )));
+            }
             let verdict = match self.evidence_verifiers.get(&item.provider_id) {
                 Some(hook) => hook.verify(item, &payload.challenge),
                 None => EvidenceVerdict::NotApplicable,
             };
             match &verdict {
-                EvidenceVerdict::Pass | EvidenceVerdict::NotApplicable => {
+                EvidenceVerdict::Pass => {
                     evidence.insert(item.provider_id.clone(), item.clone());
                 }
-                EvidenceVerdict::Fail(_) => {
-                    // Dropped: the server refuses evidence it cannot check.
+                EvidenceVerdict::NotApplicable => {
+                    if self.allow_unverified_hints {
+                        evidence.insert(item.provider_id.clone(), item.clone());
+                    } else {
+                        let mut zeroed = item.clone();
+                        zeroed.confidence = 0.0;
+                        evidence.insert(item.provider_id.clone(), zeroed);
+                    }
+                }
+                EvidenceVerdict::Fail(reason) => {
+                    errors.insert(
+                        item.provider_id.clone(),
+                        format!("evidence re-verification failed: {reason}"),
+                    );
                 }
             }
             evidence_status.push(EvidenceStatus {
@@ -281,10 +325,14 @@ impl ServerVerifier {
             });
         }
 
-        // 10. Server policy re-evaluation (authoritative).
-        let result = self
-            .engine
-            .evaluate(server_policy, &evidence, payload.result.degraded);
+        // 10. Server policy re-evaluation (authoritative). Missing providers
+        //     carry their hook-failure reason in `skipped_reason`.
+        let result = self.engine.evaluate_with_errors(
+            server_policy,
+            &evidence,
+            &errors,
+            payload.result.degraded,
+        );
 
         // 11. Degraded handling. Degradation can be client-reported
         //     (`payload.result.degraded`) or server-detected (a policy-referenced

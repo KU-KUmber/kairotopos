@@ -38,6 +38,12 @@ pub struct VerificationResult {
 }
 
 /// Verifies signed presence payloads against an Ed25519 public key.
+///
+/// **Legacy / not authoritative.** This is a stateless check (signature,
+/// schema, freshness, `decision == Accepted`). It does **not** issue or
+/// consume challenges, bind `audience`/`subject`/`action`/policy, re-verify
+/// evidence, or re-evaluate the policy. Use the stateful [`ServerVerifier`]
+/// for authoritative verification; keep this only for offline/legacy scenarios.
 pub struct PresencePayloadVerifier {
     verifier: Ed25519Verifier,
     now_ms: Option<u64>,
