@@ -175,8 +175,8 @@ pub use biometric::{
 };
 pub use ble::{
     ble_check_availability, ble_request_permissions, ble_verify, ble_verify_with_config,
-    BleAdvertisement, BleProviderConfig, BleSourceCallback, CallbackBleSource, EddystoneUid,
-    Ibeacon,
+    BleAdvertisement, BleProviderConfig, BleRangingSecurity, BleSourceCallback, CallbackBleSource,
+    EddystoneUid, Ibeacon,
 };
 pub use bridge::{AvailabilityReport, PermissionReport};
 pub use error::FfiError;
@@ -211,7 +211,7 @@ pub use uwb::{
 };
 pub use wifi::{
     wifi_check_availability, wifi_request_permissions, wifi_verify, wifi_verify_with_config,
-    CallbackWifiSource, WifiAp, WifiProviderConfig, WifiSourceCallback,
+    CallbackWifiSource, WifiAp, WifiProviderConfig, WifiRangingSecurity, WifiSourceCallback,
 };
 
 use kairotopos_core::challenge::ChallengeBuilder;

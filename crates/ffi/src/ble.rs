@@ -50,8 +50,8 @@ use std::sync::Arc;
 use kairotopos_core::provider::PresenceProvider;
 use kairotopos_provider_ble::{
     BleAdvertisement as CoreBleAdvertisement, BlePresenceProvider,
-    BleProviderConfig as CoreBleProviderConfig, BleSource, EddystoneUid as CoreEddystoneUid,
-    Ibeacon as CoreIbeacon,
+    BleProviderConfig as CoreBleProviderConfig, BleRangingSecurity as CoreBleRangingSecurity,
+    BleSource, EddystoneUid as CoreEddystoneUid, Ibeacon as CoreIbeacon,
 };
 
 use crate::bridge::{prepare_challenge, provider_error, AvailabilityReport, PermissionReport};
@@ -206,6 +206,51 @@ impl From<&CoreBleAdvertisement> for BleAdvertisement {
     }
 }
 
+/// FFI mirror of `kairotopos_provider_ble::BleRangingSecurity`.
+///
+/// Only [`BleRangingSecurity::ChannelSounding`] is distance-bounded and may reach
+/// the full `base_confidence`; passive RSSI and GATT challenge-response are
+/// relayable and capped at `0.45`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BleRangingSecurity {
+    /// Passive RSSI proximity hint.
+    Passive,
+    /// GATT challenge-response (secret possession, not a distance bound).
+    GattChallengeResponse,
+    /// BLE Channel Sounding (distance-bounded).
+    ChannelSounding,
+}
+
+impl BleRangingSecurity {
+    pub fn to_core(self) -> CoreBleRangingSecurity {
+        match self {
+            Self::Passive => CoreBleRangingSecurity::Passive,
+            Self::GattChallengeResponse => CoreBleRangingSecurity::GattChallengeResponse,
+            Self::ChannelSounding => CoreBleRangingSecurity::ChannelSounding,
+        }
+    }
+
+    pub fn from_core(mode: CoreBleRangingSecurity) -> Self {
+        match mode {
+            CoreBleRangingSecurity::Passive => Self::Passive,
+            CoreBleRangingSecurity::GattChallengeResponse => Self::GattChallengeResponse,
+            CoreBleRangingSecurity::ChannelSounding => Self::ChannelSounding,
+        }
+    }
+}
+
+impl From<BleRangingSecurity> for CoreBleRangingSecurity {
+    fn from(mode: BleRangingSecurity) -> Self {
+        mode.to_core()
+    }
+}
+
+impl From<&CoreBleRangingSecurity> for BleRangingSecurity {
+    fn from(mode: &CoreBleRangingSecurity) -> Self {
+        Self::from_core(*mode)
+    }
+}
+
 /// FFI mirror of `kairotopos_provider_ble::BleProviderConfig`.
 ///
 /// A lossless mirror; the provider's `with_config` sanitizes invalid values
@@ -228,7 +273,9 @@ pub struct BleProviderConfig {
     pub gatt_latency_ms: u64,
     /// Upper confidence bound for a passive (no GATT) beacon.
     pub passive_confidence_cap: f64,
-    /// Upper confidence bound for a GATT-verified beacon.
+    /// How BLE ranging is performed (see [`BleRangingSecurity`]).
+    pub ranging_security: BleRangingSecurity,
+    /// Upper confidence bound for a distance-bounded range.
     pub base_confidence: f64,
 }
 
@@ -249,6 +296,7 @@ impl BleProviderConfig {
             max_scan_age_ms: self.max_scan_age_ms,
             gatt_latency_ms: self.gatt_latency_ms,
             passive_confidence_cap: self.passive_confidence_cap,
+            ranging_security: self.ranging_security.to_core(),
             base_confidence: self.base_confidence,
         }
     }
@@ -263,6 +311,7 @@ impl BleProviderConfig {
             max_scan_age_ms: config.max_scan_age_ms,
             gatt_latency_ms: config.gatt_latency_ms,
             passive_confidence_cap: config.passive_confidence_cap,
+            ranging_security: BleRangingSecurity::from_core(config.ranging_security),
             base_confidence: config.base_confidence,
         }
     }

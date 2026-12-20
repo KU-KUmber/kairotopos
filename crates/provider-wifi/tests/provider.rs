@@ -5,7 +5,9 @@ use kairotopos_core::challenge::ChallengeBuilder;
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::PresenceChallenge;
 use kairotopos_core::Result;
-use kairotopos_provider_wifi::{WifiAp, WifiPresenceProvider, WifiProviderConfig, WifiSource};
+use kairotopos_provider_wifi::{
+    WifiAp, WifiPresenceProvider, WifiProviderConfig, WifiRangingSecurity, WifiSource,
+};
 use serde_json::Value;
 
 struct MockWifiSource {
@@ -80,9 +82,8 @@ fn accepts_trusted_bssid_within_rtt_threshold() {
     }
     let p = provider_with(aps, HashMap::new(), config(trusted()));
     let evidence = p.verify(&challenge()).unwrap();
-    // RTT present and corroborating → confidence rises to base_confidence.
-    assert!(evidence.confidence > 0.5);
-    assert!(evidence.confidence <= 1.0);
+    // Unauthenticated FTM is demoted to the 0.45 ceiling (relayable).
+    assert_eq!(evidence.confidence, 0.45);
 }
 
 #[test]
@@ -170,14 +171,59 @@ fn passive_rssi_only_caps_confidence() {
 }
 
 #[test]
-fn active_range_raises_confidence() {
+fn active_range_is_measured_but_capped_for_unauthenticated_ftm() {
     // No in-scan RTT, but the source actively ranges B1 at 6 m (corroborating).
+    // Unauthenticated FTM is still relayable, so confidence is capped at 0.45.
     let aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
     let mut ranges = HashMap::new();
     ranges.insert(B1.to_vec(), 6.0);
     let p = provider_with(aps, ranges, config(trusted()));
     let evidence = p.verify(&challenge()).unwrap();
+    assert_eq!(evidence.confidence, 0.45);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
+}
+
+#[test]
+fn secure_ftm_reaches_base_confidence_and_is_distance_bounded() {
+    let mut c = config(trusted());
+    c.ranging_security = WifiRangingSecurity::SecureFtm80211az;
+    c.base_confidence = 0.85;
+    let mut aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
+    for a in &mut aps {
+        a.rtt_distance_m = Some(5.0);
+        a.rtt_stddev_m = Some(0.5);
+    }
+    let p = provider_with(aps, HashMap::new(), c);
+    let evidence = p.verify(&challenge()).unwrap();
     assert!(evidence.confidence > 0.5);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(true)
+    );
+}
+
+#[test]
+fn unauthenticated_ftm_caps_at_0_45_even_with_high_base_confidence() {
+    // Even when the operator raises `base_confidence`, an unauthenticated mode is
+    // hard-capped at 0.45.
+    let mut c = config(trusted());
+    c.ranging_security = WifiRangingSecurity::FtmUnauthenticated;
+    c.base_confidence = 0.85;
+    let mut aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
+    for a in &mut aps {
+        a.rtt_distance_m = Some(5.0);
+        a.rtt_stddev_m = Some(0.5);
+    }
+    let p = provider_with(aps, HashMap::new(), c);
+    let evidence = p.verify(&challenge()).unwrap();
+    assert_eq!(evidence.confidence, 0.45);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
 }
 
 #[test]

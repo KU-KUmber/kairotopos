@@ -12,6 +12,15 @@
 //! heuristic → trusted-BSSID filtering → RSSI proximity → 802.11mc RTT
 //! proximity → RSSI/RTT relay detection.
 //!
+//! # Ranging security (honest calibration)
+//!
+//! [`WifiRangingSecurity`] describes *how* a distance was measured.
+//! Unauthenticated FTM (802.11mc) is relayable and its ceiling is demoted to
+//! `0.45` ([`RELAY_VULNERABLE_CONFIDENCE_CAP`]); only authenticated
+//! distance-bounded modes ([`WifiRangingSecurity::SecureFtm80211az`],
+//! [`WifiRangingSecurity::WifiPd`]) report `distance_bounded = Some(true)` and
+//! may reach `base_confidence`. Apple exposes no Wi-Fi RTT to apps.
+//!
 //! Relay and amplifier rejections are expressed as `confidence: 0.0` with a
 //! flag in [`PresenceEvidence::raw`] (`"relay_detected"` /
 //! `"amplifier_detected"`), because the centralized
@@ -23,7 +32,9 @@ use std::sync::Arc;
 
 use kairotopos_core::challenge::system_time_ms;
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
-use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence, ProviderId};
+use kairotopos_core::types::{
+    AntiSpoofSignals, EvidenceKind, PresenceChallenge, PresenceEvidence, ProviderId,
+};
 use kairotopos_core::Result;
 use kairotopos_geo::rssi_to_distance_m;
 use serde_json::Value;
@@ -33,6 +44,52 @@ const RSSI_AT_1M_DBM: i32 = -40;
 
 /// Upper confidence bound for passive (RSSI-only) evidence.
 const RSSI_ONLY_CONFIDENCE_CAP: f64 = 0.45;
+
+/// Confidence ceiling for ranging modes that are **not** PHY-level distance
+/// bounded (unauthenticated FTM, NAN RTT, passive RSSI): relayable and
+/// self-asserted.
+const RELAY_VULNERABLE_CONFIDENCE_CAP: f64 = 0.45;
+
+/// How Wi-Fi ranging is performed, and therefore how much it proves.
+///
+/// Only authenticated, distance-bounded modes ([`WifiRangingSecurity::SecureFtm80211az`]
+/// and [`WifiRangingSecurity::WifiPd`]) may reach the full `base_confidence`;
+/// every other mode is relayable and capped at
+/// [`RELAY_VULNERABLE_CONFIDENCE_CAP`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WifiRangingSecurity {
+    /// 802.11mc FTM without authentication: relayable, demoted (the historical
+    /// default path). `distance_bounded = Some(false)`.
+    #[default]
+    FtmUnauthenticated,
+    /// Passive RSSI-only proximity estimate (no ranging).
+    RssiOnly,
+    /// Authenticated 802.11az FTM (infrastructure-dependent): distance-bounded.
+    SecureFtm80211az,
+    /// Wi-Fi Proximity Detection (Android 17 `RangingManager`): high-integrity.
+    WifiPd,
+    /// Wi-Fi NAN RTT (P2P): depends on pairing, relayable without attestation.
+    NanRtt,
+}
+
+impl WifiRangingSecurity {
+    /// Whether this mode provides PHY-level distance bounding.
+    pub fn is_distance_bounded(self) -> bool {
+        matches!(
+            self,
+            WifiRangingSecurity::SecureFtm80211az | WifiRangingSecurity::WifiPd
+        )
+    }
+
+    /// The confidence ceiling for this mode.
+    fn confidence_ceiling(self, base_confidence: f64) -> f64 {
+        if self.is_distance_bounded() {
+            base_confidence
+        } else {
+            base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
+        }
+    }
+}
 
 /// RSSI at/above which *every* observed AP is treated as amplifier-inflated.
 const AMPLIFIER_RSSI_DBM: i32 = -30;
@@ -112,7 +169,16 @@ pub struct WifiProviderConfig {
     /// Reject when RSSI-derived and RTT-derived distances disagree by more than
     /// this (m) — a relay signature. Must be finite and ≥ 0.
     pub rssi_rtt_disagreement_m: f64,
-    /// Upper confidence bound when RTT corroborates the RSSI claim. Must be within [0, 1].
+    /// How Wi-Fi ranging is performed. Only a distance-bounded mode
+    /// ([`WifiRangingSecurity::SecureFtm80211az`] / [`WifiRangingSecurity::WifiPd`])
+    /// may reach the full `base_confidence`; every other mode is capped at
+    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. Defaults to the relayable
+    /// [`WifiRangingSecurity::FtmUnauthenticated`].
+    pub ranging_security: WifiRangingSecurity,
+    /// Upper confidence bound for a distance-bounded range. Unauthenticated FTM
+    /// / passive RSSI are capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`] regardless
+    /// of this value. Must be within [0, 1]; defaults to `0.45` (demoted from
+    /// `0.85` because FTM is manipulable).
     pub base_confidence: f64,
 }
 
@@ -125,7 +191,8 @@ impl Default for WifiProviderConfig {
             min_independent_aps: 3,
             max_rtt_distance_m: 50.0,
             rssi_rtt_disagreement_m: 15.0,
-            base_confidence: 0.85,
+            ranging_security: WifiRangingSecurity::default(),
+            base_confidence: 0.45,
         }
     }
 }
@@ -210,6 +277,7 @@ impl WifiProviderConfig {
             } else {
                 defaults.rssi_rtt_disagreement_m
             },
+            ranging_security: self.ranging_security,
             base_confidence: if self.base_confidence.is_finite() {
                 self.base_confidence.clamp(0.0, 1.0)
             } else {
@@ -262,6 +330,7 @@ impl WifiPresenceProvider {
         collected_at: u64,
         confidence: f64,
         raw: Option<BTreeMap<String, Value>>,
+        anti_spoof: Option<AntiSpoofSignals>,
     ) -> PresenceEvidence {
         PresenceEvidence {
             provider_id: self.id(),
@@ -271,7 +340,7 @@ impl WifiPresenceProvider {
             collected_at,
             confidence,
             raw,
-            anti_spoof: None,
+            anti_spoof,
         }
     }
 }
@@ -299,7 +368,13 @@ impl PresenceProvider for WifiPresenceProvider {
         // Amplifier heuristic: every observed AP reporting a suspiciously strong
         // RSSI suggests an inline amplifier inflating all readings uniformly.
         if !aps.is_empty() && aps.iter().all(|ap| ap.rssi_dbm >= AMPLIFIER_RSSI_DBM) {
-            return Ok(self.evidence(challenge, now_ms, 0.0, Some(signal(RAW_AMPLIFIER_DETECTED))));
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(signal(RAW_AMPLIFIER_DETECTED)),
+                None,
+            ));
         }
 
         // Distinct trusted BSSIDs observed in this scan.
@@ -319,20 +394,20 @@ impl PresenceProvider for WifiPresenceProvider {
 
         // Anti-spoof: require enough independent trusted anchors.
         if trusted.len() < self.config.min_independent_aps {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
 
         let mut has_rtt = false;
         for ap in trusted {
             // Structural sanity of a trusted AP.
             if !ap.rssi_plausible() || !ap.rtt_valid() {
-                return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
             }
 
             let rssi_distance =
                 rssi_to_distance_m(ap.rssi_dbm, RSSI_AT_1M_DBM, self.config.path_loss_exponent);
             if !rssi_distance.is_finite() || rssi_distance > self.config.proximity_threshold_m {
-                return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
             }
 
             // 802.11mc RTT: prefer an in-scan measurement, else actively range.
@@ -343,10 +418,10 @@ impl PresenceProvider for WifiPresenceProvider {
 
             if let Some(rtt_distance) = rtt_distance {
                 if !rtt_distance.is_finite() || rtt_distance < 0.0 {
-                    return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                    return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
                 }
                 if rtt_distance > self.config.max_rtt_distance_m {
-                    return Ok(self.evidence(challenge, now_ms, 0.0, None));
+                    return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
                 }
                 // Relay detection: RSSI and RTT measure the same physical
                 // distance, so a large disagreement betrays a relayed signal.
@@ -356,21 +431,40 @@ impl PresenceProvider for WifiPresenceProvider {
                         now_ms,
                         0.0,
                         Some(signal(RAW_RELAY_DETECTED)),
+                        None,
                     ));
                 }
                 has_rtt = true;
             }
         }
 
-        // Confidence: passive RSSI-only evidence is capped; RTT corroboration
-        // raises it up to the configured ceiling.
+        // Confidence: passive RSSI-only evidence is capped at the RSSI cap; RTT
+        // corroboration raises it up to the `ranging_security`-dependent ceiling
+        // (only a distance-bounded mode reaches `base_confidence`; unauthenticated
+        // FTM / NAN RTT are capped at `RELAY_VULNERABLE_CONFIDENCE_CAP`).
+        let ceiling = self
+            .config
+            .ranging_security
+            .confidence_ceiling(self.config.base_confidence);
         let confidence = if has_rtt {
-            self.config.base_confidence
+            ceiling
         } else {
-            RSSI_ONLY_CONFIDENCE_CAP.min(self.config.base_confidence)
+            RSSI_ONLY_CONFIDENCE_CAP.min(ceiling)
         };
 
-        Ok(self.evidence(challenge, now_ms, confidence, None))
+        // `distance_bounded` is `Some(true)` only when a distance-bounded mode
+        // actually produced a distance measurement.
+        let distance_bounded = self.config.ranging_security.is_distance_bounded() && has_rtt;
+        Ok(self.evidence(
+            challenge,
+            now_ms,
+            confidence,
+            None,
+            Some(AntiSpoofSignals {
+                distance_bounded: Some(distance_bounded),
+                ..AntiSpoofSignals::default()
+            }),
+        ))
     }
 }
 

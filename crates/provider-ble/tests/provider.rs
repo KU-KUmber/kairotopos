@@ -7,8 +7,8 @@ use kairotopos_core::types::PresenceChallenge;
 use kairotopos_core::{Error, Result};
 use kairotopos_geo::rssi_to_distance_m;
 use kairotopos_provider_ble::{
-    gatt_challenge_response, BleAdvertisement, BlePresenceProvider, BleProviderConfig, BleSource,
-    Ibeacon,
+    gatt_challenge_response, BleAdvertisement, BlePresenceProvider, BleProviderConfig,
+    BleRangingSecurity, BleSource, Ibeacon,
 };
 
 const ADDR: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
@@ -161,7 +161,7 @@ fn rssi_distance_math() {
 }
 
 #[test]
-fn accepts_valid_gatt_response_with_high_confidence() {
+fn accepts_valid_gatt_response_capped_at_relay_vulnerable_ceiling() {
     let secret = b"super-secret-key".to_vec();
     let src = MockBleSource {
         ads: vec![ad()],
@@ -176,8 +176,40 @@ fn accepts_valid_gatt_response_with_high_confidence() {
         .with_challenge_secret(secret)
         .with_now_ms(1_000_000);
     let evidence = p.verify(&challenge(1_000_000)).unwrap();
+    // GATT challenge-response proves secret possession, NOT a distance bound, so
+    // it is capped at the relay-vulnerable ceiling (0.45) despite base_confidence.
+    assert!(evidence.confidence > 0.0);
+    assert!(evidence.confidence <= 0.45);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
+}
+
+#[test]
+fn channel_sounding_reaches_base_confidence_and_is_distance_bounded() {
+    let secret = b"super-secret-key".to_vec();
+    let src = MockBleSource {
+        ads: vec![ad()],
+        secret: Some(secret.clone()),
+        gatt_none: false,
+        gatt_err: false,
+        wrong_response: false,
+        delay_ms: 0,
+    };
+    let mut config = trusted_config();
+    config.ranging_security = BleRangingSecurity::ChannelSounding;
+    let p = BlePresenceProvider::new(Arc::new(src))
+        .with_config(config)
+        .with_challenge_secret(secret)
+        .with_now_ms(1_000_000);
+    let evidence = p.verify(&challenge(1_000_000)).unwrap();
     assert!(evidence.confidence > 0.5);
     assert!(evidence.confidence <= 0.9);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(true)
+    );
 }
 
 #[test]

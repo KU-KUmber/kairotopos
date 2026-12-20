@@ -1520,7 +1520,10 @@ fn ble_callback_bridge_runs_the_provider_over_a_native_source() {
         "unexpected confidence {} (expected {expected})",
         evidence.confidence
     );
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
     // No secret в†’ passive path: GATT is never consulted.
     assert_eq!(*source.gatt_calls.lock().unwrap(), 0);
 
@@ -1560,13 +1563,16 @@ fn ble_callback_bridge_gatt_challenge_response_can_accept() {
         Some(NOW),
     )
     .unwrap();
-    let expected = ble_expected_confidence(0.9);
+    let expected = ble_expected_confidence(0.45);
     assert!(
         (evidence.confidence - expected).abs() < 1e-9,
         "unexpected confidence {} (expected {expected})",
         evidence.confidence
     );
-    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
     assert_eq!(*source.gatt_calls.lock().unwrap(), 1);
 
     // A wrong GATT response is a replay/rejection, not an operational error.
@@ -1787,7 +1793,7 @@ fn wifi_callback_bridge_runs_the_provider_over_a_native_source() {
     assert_eq!(evidence.kind, EvidenceKind::Wifi);
     assert_eq!(evidence.collected_at, NOW);
     assert!(
-        (evidence.confidence - 0.85).abs() < 1e-9,
+        (evidence.confidence - 0.45).abs() < 1e-9,
         "unexpected confidence {}",
         evidence.confidence
     );

@@ -1,15 +1,19 @@
 //! # kairotopos-provider-ble
 //!
 //! BLE presence provider: proves a trusted beacon is physically nearby, either
-//! passively (advertisement RSSI → distance) or strongly (a GATT
-//! challenge-response over a shared secret).
+//! passively (advertisement RSSI → distance), via a GATT challenge-response
+//! (possession of a shared secret — **not** a distance bound), or via BLE
+//! Channel Sounding (distance-bounded).
 //!
 //! The provider is **pure logic**: it consumes advertisements through the
 //! [`BleSource`] trait, which the native/FFI layer implements. A passive
 //! advertisement is only a proximity *claim* and is capped at
-//! [`BleProviderConfig::passive_confidence_cap`]. A beacon that also answers a
-//! GATT challenge-response proves possession of a shared secret and can reach
-//! [`BleProviderConfig::base_confidence`].
+//! [`BleProviderConfig::passive_confidence_cap`]. A beacon that answers a GATT
+//! challenge-response proves possession of a shared secret, but a relay adds
+//! well under the latency budget, so GATT is capped at
+//! [`RELAY_VULNERABLE_CONFIDENCE_CAP`] and is **not** relay-resistant. Only
+//! [`BleRangingSecurity::ChannelSounding`] reports `distance_bounded = Some(true)`
+//! and reaches [`BleProviderConfig::base_confidence`].
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,7 +32,45 @@ use kairotopos_geo::rssi_to_distance_m;
 /// How long the native layer scans for advertisements, in milliseconds.
 const SCAN_TIMEOUT_MS: u64 = 5_000;
 
+/// Confidence ceiling for ranging modes that are **not** PHY-level distance
+/// bounded (passive RSSI, GATT challenge-response): relayable and self-asserted.
+const RELAY_VULNERABLE_CONFIDENCE_CAP: f64 = 0.45;
+
 type HmacSha256 = Hmac<Sha256>;
+
+/// How BLE ranging is performed, and therefore how much it proves.
+///
+/// Only [`BleRangingSecurity::ChannelSounding`] provides PHY-level distance
+/// bounding and may reach the full `base_confidence`; passive RSSI and GATT
+/// challenge-response are relayable and capped at
+/// [`RELAY_VULNERABLE_CONFIDENCE_CAP`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BleRangingSecurity {
+    /// Passive RSSI proximity hint (spoofable/amplifiable).
+    Passive,
+    /// GATT challenge-response: proves possession of a shared secret, **not** a
+    /// distance bound (a relay adds well under the latency budget).
+    #[default]
+    GattChallengeResponse,
+    /// BLE 6.x Channel Sounding (PBR + RTT): distance-bounded.
+    ChannelSounding,
+}
+
+impl BleRangingSecurity {
+    /// Whether this mode provides PHY-level distance bounding.
+    pub fn is_distance_bounded(self) -> bool {
+        matches!(self, BleRangingSecurity::ChannelSounding)
+    }
+
+    /// The confidence ceiling for this mode.
+    fn confidence_ceiling(self, base_confidence: f64) -> f64 {
+        if self.is_distance_bounded() {
+            base_confidence
+        } else {
+            base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
+        }
+    }
+}
 
 /// An Apple iBeacon payload (proximity UUID + major/minor).
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +81,10 @@ pub struct Ibeacon {
 }
 
 /// A Google Eddystone-UID payload (namespace + instance).
+///
+/// **Deprecated / discontinued**: Eddystone was shut down by Google and is kept
+/// only for legacy compatibility, **not** as a forward-looking format (use
+/// iBeacon or service UUIDs instead).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EddystoneUid {
     pub namespace: Vec<u8>,
@@ -132,10 +178,20 @@ pub struct BleProviderConfig {
     /// Reject advertisements older than this (ms).
     pub max_scan_age_ms: u64,
     /// Maximum acceptable GATT challenge-response latency (ms).
+    ///
+    /// This proves **freshness**, not distance: a network relay adds well under
+    /// this budget, so latency is not an anti-relay signal.
     pub gatt_latency_ms: u64,
     /// Upper confidence bound for a passive (no GATT) beacon.
     pub passive_confidence_cap: f64,
-    /// Upper confidence bound for a GATT-verified beacon.
+    /// How BLE ranging is performed. Only [`BleRangingSecurity::ChannelSounding`]
+    /// may reach the full `base_confidence`; passive RSSI and GATT
+    /// challenge-response are capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`].
+    /// Defaults to [`BleRangingSecurity::GattChallengeResponse`].
+    pub ranging_security: BleRangingSecurity,
+    /// Upper confidence bound for a distance-bounded range. GATT / passive are
+    /// capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`] regardless of this value.
+    /// Must be within [0, 1].
     pub base_confidence: f64,
 }
 
@@ -149,6 +205,7 @@ impl Default for BleProviderConfig {
             max_scan_age_ms: 10_000,
             gatt_latency_ms: 1_000,
             passive_confidence_cap: 0.45,
+            ranging_security: BleRangingSecurity::default(),
             base_confidence: 0.9,
         }
     }
@@ -224,6 +281,7 @@ impl BleProviderConfig {
             } else {
                 defaults.passive_confidence_cap
             },
+            ranging_security: self.ranging_security,
             base_confidence: if self.base_confidence.is_finite() {
                 self.base_confidence.clamp(0.0, 1.0)
             } else {
@@ -308,12 +366,23 @@ impl BlePresenceProvider {
         distance_m: f64,
     ) -> Result<PresenceEvidence> {
         let proximity = proximity_factor(distance_m, self.config.proximity_threshold_m);
+        let distance_bounded = self.config.ranging_security.is_distance_bounded();
 
-        // Without a secret there is nothing to verify, so the observation stays
-        // passive.
-        if self.challenge_secret.is_empty() {
+        // Without a secret (or in explicit passive mode) there is nothing to
+        // verify, so the observation stays passive.
+        if self.challenge_secret.is_empty()
+            || self.config.ranging_security == BleRangingSecurity::Passive
+        {
             let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-            return Ok(self.evidence(challenge, now_ms, confidence, None));
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                confidence,
+                Some(AntiSpoofSignals {
+                    distance_bounded: Some(false),
+                    ..AntiSpoofSignals::default()
+                }),
+            ));
         }
 
         let challenge_bytes = challenge.nonce.as_bytes().to_vec();
@@ -326,13 +395,21 @@ impl BlePresenceProvider {
             // The beacon offers no GATT challenge-response: passive.
             None => {
                 let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-                return Ok(self.evidence(challenge, now_ms, confidence, None));
+                return Ok(self.evidence(
+                    challenge,
+                    now_ms,
+                    confidence,
+                    Some(AntiSpoofSignals {
+                        distance_bounded: Some(false),
+                        ..AntiSpoofSignals::default()
+                    }),
+                ));
             }
         };
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        // A response slower than the budget fails closed: a network relay cannot
-        // meet the latency bound.
+        // A response slower than the budget fails closed. This is a *freshness*
+        // bound, not a distance bound: a relay adds well under this budget.
         if latency_ms > self.config.gatt_latency_ms {
             return Ok(self.evidence(
                 challenge,
@@ -359,8 +436,20 @@ impl BlePresenceProvider {
             ));
         }
 
-        let confidence = (self.config.base_confidence * proximity).clamp(0.0, 1.0);
-        Ok(self.evidence(challenge, now_ms, confidence, None))
+        let ceiling = self
+            .config
+            .ranging_security
+            .confidence_ceiling(self.config.base_confidence);
+        let confidence = (ceiling * proximity).clamp(0.0, 1.0);
+        Ok(self.evidence(
+            challenge,
+            now_ms,
+            confidence,
+            Some(AntiSpoofSignals {
+                distance_bounded: Some(distance_bounded),
+                ..AntiSpoofSignals::default()
+            }),
+        ))
     }
 }
 

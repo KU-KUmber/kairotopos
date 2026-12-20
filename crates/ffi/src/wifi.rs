@@ -45,7 +45,7 @@ use std::sync::Arc;
 use kairotopos_core::provider::PresenceProvider;
 use kairotopos_provider_wifi::{
     WifiAp as CoreWifiAp, WifiPresenceProvider, WifiProviderConfig as CoreWifiProviderConfig,
-    WifiSource,
+    WifiRangingSecurity as CoreWifiRangingSecurity, WifiSource,
 };
 
 use crate::bridge::{prepare_challenge, provider_error, AvailabilityReport, PermissionReport};
@@ -113,6 +113,59 @@ impl From<&CoreWifiAp> for WifiAp {
     }
 }
 
+/// FFI mirror of `kairotopos_provider_wifi::WifiRangingSecurity`.
+///
+/// Only [`WifiRangingSecurity::SecureFtm80211az`] and [`WifiRangingSecurity::WifiPd`]
+/// are distance-bounded and may reach the full `base_confidence`; the other
+/// modes are relayable and capped at `0.45`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WifiRangingSecurity {
+    /// 802.11mc FTM without authentication (relayable, demoted).
+    FtmUnauthenticated,
+    /// Passive RSSI-only proximity estimate.
+    RssiOnly,
+    /// Authenticated 802.11az FTM (distance-bounded).
+    SecureFtm80211az,
+    /// Wi-Fi Proximity Detection (high-integrity).
+    WifiPd,
+    /// Wi-Fi NAN RTT (relayable without attestation).
+    NanRtt,
+}
+
+impl WifiRangingSecurity {
+    pub fn to_core(self) -> CoreWifiRangingSecurity {
+        match self {
+            Self::FtmUnauthenticated => CoreWifiRangingSecurity::FtmUnauthenticated,
+            Self::RssiOnly => CoreWifiRangingSecurity::RssiOnly,
+            Self::SecureFtm80211az => CoreWifiRangingSecurity::SecureFtm80211az,
+            Self::WifiPd => CoreWifiRangingSecurity::WifiPd,
+            Self::NanRtt => CoreWifiRangingSecurity::NanRtt,
+        }
+    }
+
+    pub fn from_core(mode: CoreWifiRangingSecurity) -> Self {
+        match mode {
+            CoreWifiRangingSecurity::FtmUnauthenticated => Self::FtmUnauthenticated,
+            CoreWifiRangingSecurity::RssiOnly => Self::RssiOnly,
+            CoreWifiRangingSecurity::SecureFtm80211az => Self::SecureFtm80211az,
+            CoreWifiRangingSecurity::WifiPd => Self::WifiPd,
+            CoreWifiRangingSecurity::NanRtt => Self::NanRtt,
+        }
+    }
+}
+
+impl From<WifiRangingSecurity> for CoreWifiRangingSecurity {
+    fn from(mode: WifiRangingSecurity) -> Self {
+        mode.to_core()
+    }
+}
+
+impl From<&CoreWifiRangingSecurity> for WifiRangingSecurity {
+    fn from(mode: &CoreWifiRangingSecurity) -> Self {
+        Self::from_core(*mode)
+    }
+}
+
 /// FFI mirror of `kairotopos_provider_wifi::WifiProviderConfig`.
 ///
 /// A lossless mirror; the provider's `with_config` sanitizes invalid values to
@@ -134,7 +187,9 @@ pub struct WifiProviderConfig {
     /// Reject when RSSI-derived and RTT-derived distances disagree by more than
     /// this (m) — a relay signature.
     pub rssi_rtt_disagreement_m: f64,
-    /// Upper confidence bound when RTT corroborates the RSSI claim.
+    /// How Wi-Fi ranging is performed (see [`WifiRangingSecurity`]).
+    pub ranging_security: WifiRangingSecurity,
+    /// Upper confidence bound for a distance-bounded range.
     pub base_confidence: f64,
 }
 
@@ -154,6 +209,7 @@ impl WifiProviderConfig {
             min_independent_aps: self.min_independent_aps as usize,
             max_rtt_distance_m: self.max_rtt_distance_m,
             rssi_rtt_disagreement_m: self.rssi_rtt_disagreement_m,
+            ranging_security: self.ranging_security.to_core(),
             base_confidence: self.base_confidence,
         }
     }
@@ -167,6 +223,7 @@ impl WifiProviderConfig {
             min_independent_aps: u32::try_from(config.min_independent_aps).unwrap_or(u32::MAX),
             max_rtt_distance_m: config.max_rtt_distance_m,
             rssi_rtt_disagreement_m: config.rssi_rtt_disagreement_m,
+            ranging_security: WifiRangingSecurity::from_core(config.ranging_security),
             base_confidence: config.base_confidence,
         }
     }
