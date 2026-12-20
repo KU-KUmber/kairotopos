@@ -1,33 +1,29 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20. Safe to stop the machine; everything is pushed to `main`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main`.
 
-## Current state — wave 2 complete & green
+## Current state — main @ 7115752, 425 tests green
 
-- Last commit: `1ee83ce` (wave 2 complete).
 - Full gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (~398 tests incl. 1 doctest) · `cargo build --workspace --release` ✓.
-- **17 provider crates implemented**: qr-dynamic, gnss, ble, wifi, ip-net, cellular, baro,
-  imu, ambient, uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric.
-- Previously validated (reviewer/security/tester + fix batch): qr-dynamic, gnss, ble, wifi,
-  ip-net, cellular, baro, imu, ambient.
-- **Wave 2 (uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric) — implemented and
-  green, but NOT yet reviewed/validated.**
-- Docs: `README.md`, `ARCHITECTURE.md`, `PLANNING.md`, `TEAM.md`, `docs/PROVIDERS.md`.
+  `cargo test --workspace` ✓ (425 passed) · `cargo build --workspace --release` ✓.
+- **17 providers implemented** (all except `zk-location`):
+  qr-dynamic, gnss, ble, wifi, ip-net, cellular, baro, imu, ambient,
+  uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric.
+- **Wave-2 validated** (reviewer/security/tester) + fix batch applied (confidence caps ≤0.45,
+  tee-attest default confidence 0, VLC duration fix, UWB/CV freshness, p2p threshold_k≥2, …).
+- **FFI domain mapping implemented** (`crates/ffi`: uniffi mirrors for Challenge/Evidence/Payload/
+  Policy, conversions, sign/verify, GNSS callback bridge; legacy `new_challenge`/`totp`/`check_totp` kept).
+- **`docs/ZK-LOCATION.md`** — design for the last provider.
 
-## Next (when resuming)
+## In progress (this session)
 
-1. Re-engage `reviewer` / `security` / `tester` to validate wave 2 (8 providers).
-2. Apply any fix batch from their findings; re-run the full gate; commit/push.
-3. Update `docs/PROVIDERS.md` + README for wave-2 providers (documenter).
-4. Remaining work:
-   - `provider-zk-location` (deferred, hardest — needs a ZK proof system + circuit).
-   - FFI domain mapping (Challenge/Evidence/Payload + `*Source` bridge → Swift/Kotlin via uniffi).
-   - Larger design notes: server-side evidence re-verification, `min_contributors` semantics,
-     server-side IP/VPN verdict.
+- `coder-zk` → implementing `crates/provider-zk-location` (PLONK/BLS12-381 via arkworks, per design).
+- `documenter` → updating `README.md` + `docs/PROVIDERS.md` for wave 2 + FFI.
 
-## Team / workflow (unchanged)
+## Next
 
-- `TEAM.md` — roles + pipeline (`planner → coder → optimizer → linter → reviewer/security/tester → lead`).
-- `ARCHITECTURE.md` — code architecture + provider framework + FFI-mappable rules.
-- Commit history is on GitHub `KU-KUmber/kairotopos` (`main`).
+1. Integrate `provider-zk-location` + docs → full gate → commit/push.
+2. Review/validate `zk-location` + the FFI domain mapping (reviewer/security/tester).
+3. Remaining design follow-ups: server-side evidence re-verification (verifier crate),
+   `min_contributors` semantics, server-side IP/VPN verdict, NTAG 424 DNA AES-CMAC, FFI source
+   bridges for other providers (only GNSS bridge exists).

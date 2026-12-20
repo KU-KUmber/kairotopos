@@ -25,6 +25,7 @@ starting any task.
 | `tester` | test strategy + adversarial/property/fuzz tests | `crates/*/tests` (assigned) |
 | `documenter` | API docs, README, doc comments, guides | `*.md`, `docs/`, `//!`/`///` (assigned) |
 | `linter` | run `cargo fmt` + `clippy`, fix lint/warnings | `crates/*` (whole-tree, runs after coders) |
+| `researcher` | technology landscape: standards, papers, competitors, Rust crates, best practices | `docs/RESEARCH.md` (read-only elsewhere) |
 
 ## Workflow (pipeline)
 
