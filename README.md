@@ -1,5 +1,10 @@
 # Kairotopos
 
+[![CI](https://github.com/KU-KUmber/kairotopos/actions/workflows/ci.yml/badge.svg)](https://github.com/KU-KUmber/kairotopos/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Rust 1.87+](https://img.shields.io/badge/rust-1.87%2B-orange.svg)](./Cargo.toml)
+[![Release](https://img.shields.io/github/v/release/KU-KUmber/kairotopos?label=release)](https://github.com/KU-KUmber/kairotopos/releases)
+
 Multi-factor **Proof of Presence (PoP)** for the mobile device ecosystem —
 written in **Rust**, with native **Swift** and **Kotlin** bindings generated
 by [uniffi-rs](https://mozilla.github.io/uniffi-rs/).
@@ -8,6 +13,11 @@ Kairotopos gives applications a single, hardware-agnostic abstraction for
 verifying that a *subject is physically present at a given point in space*. It
 fuses heterogeneous hardware and network sensors behind a uniform
 `PresenceProvider` trait and a pluggable **Policy Engine** (Sensor Fusion).
+
+**Use cases:** attendance in universities and offices; delivery and visit
+confirmation for couriers; fintech anti-fraud (detecting location spoofing and
+relay attacks); event check-ins; gaming/betting geo-compliance; field-service
+and audit verification.
 
 > **Status:** complete — 25 crates (18 providers + `core`, `geo`, `totp`,
 > `attestation`, `camara`, `verifier`, `ffi`) + the `examples/quickstart` example,
