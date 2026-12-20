@@ -1,18 +1,29 @@
 //! # kairotopos-provider-ble
 //!
-//! BLE presence provider: proves a trusted beacon is physically nearby, either
-//! passively (advertisement RSSI → distance) or via a GATT challenge-response
-//! (possession of a shared secret — **not** a distance bound).
+//! BLE presence provider: proves a trusted beacon is physically nearby through
+//! one of three ranging paths:
 //!
-//! The provider is **pure logic**: it consumes advertisements through the
-//! [`BleSource`] trait, which the native/FFI layer implements. A passive
-//! advertisement is only a proximity *claim* and is capped at
-//! [`BleProviderConfig::passive_confidence_cap`]. A beacon that answers a GATT
-//! challenge-response proves possession of a shared secret, but a relay adds
-//! well under the latency budget, so GATT is capped at
-//! [`RELAY_VULNERABLE_CONFIDENCE_CAP`] and is **not** relay-resistant. No BLE
-//! mode currently reports `distance_bounded = Some(true)`; BLE Channel Sounding
-//! is a future path that requires a real native source.
+//! * **Passive** — advertisement RSSI → distance. A proximity *claim* only,
+//!   capped at [`BleProviderConfig::passive_confidence_cap`].
+//! * **GATT challenge-response** — proves possession of a shared secret, but a
+//!   relay adds well under the latency budget, so GATT is capped at
+//!   [`RELAY_VULNERABLE_CONFIDENCE_CAP`] and is **not** distance-bounded.
+//! * **BLE Channel Sounding (CS)** — asks the native source for a PBR+RTT
+//!   distance measurement. CS is the only BLE mode that can report
+//!   `distance_bounded = Some(true)` and reach
+//!   [`BleProviderConfig::base_confidence`], and only when the source actually
+//!   returns a valid, authenticated [`ChannelSoundingMeasurement`] for the
+//!   challenged beacon. If the source has no CS capability (`Ok(None)`) or
+//!   returns an invalid measurement, the provider fails closed: it falls back
+//!   to the relay-vulnerable GATT/passive path (capped at
+//!   [`RELAY_VULNERABLE_CONFIDENCE_CAP`], `distance_bounded = Some(false)`).
+//!
+//! The provider is **pure logic**: it consumes advertisements, GATT responses,
+//! and Channel Sounding measurements through the [`BleSource`] trait, which
+//! the native layer implements. The UniFFI callback bridge currently exposes
+//! scanning and GATT only; Channel Sounding is native-Rust only for now.
+//! `distance_bounded` is a client-side claim that only becomes meaningful when
+//! the payload is attested.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -33,18 +44,26 @@ const SCAN_TIMEOUT_MS: u64 = 5_000;
 
 /// Confidence ceiling for ranging modes that are **not** PHY-level distance
 /// bounded (passive RSSI, GATT challenge-response): relayable and self-asserted.
-const RELAY_VULNERABLE_CONFIDENCE_CAP: f64 = 0.45;
+pub const RELAY_VULNERABLE_CONFIDENCE_CAP: f64 = 0.45;
+
+/// Upper bound of a physically plausible BLE 6.x Channel Sounding distance, in
+/// metres. Channel Sounding is specified for ranges up to about 150 m; anything
+/// beyond that is treated as a malformed measurement and fails closed.
+pub const CHANNEL_SOUNDING_MAX_DISTANCE_M: f64 = 150.0;
 
 type HmacSha256 = Hmac<Sha256>;
 
 /// How BLE ranging is performed, and therefore how much it proves.
 ///
-/// **No BLE mode is currently distance-bounded**: passive RSSI and GATT
-/// challenge-response are both relayable and capped at
-/// [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. BLE 6.x Channel Sounding is not yet
-/// wired to a native source, so there is no `ChannelSounding` variant here —
-/// adding one before the source can actually measure a channel-sounding
-/// distance would fabricate a `distance_bounded = true` claim.
+/// [`BleRangingSecurity::ChannelSounding`] is the only mode that can provide
+/// PHY-level distance bounding: it may report `distance_bounded = Some(true)`
+/// and reach [`BleProviderConfig::base_confidence`], but **only** when the
+/// source actually returns a valid authenticated
+/// [`ChannelSoundingMeasurement`]. Passive RSSI and GATT challenge-response
+/// are relayable, capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`], and always
+/// report `distance_bounded = Some(false)`. If a Channel Sounding attempt
+/// yields no valid measurement, the provider falls back to those
+/// relay-vulnerable paths — it never fabricates a distance-bounded claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BleRangingSecurity {
     /// Passive RSSI proximity hint (spoofable/amplifiable).
@@ -53,20 +72,23 @@ pub enum BleRangingSecurity {
     /// distance bound (a relay adds well under the latency budget).
     #[default]
     GattChallengeResponse,
+    /// BLE 6.x Channel Sounding (PBR + RTT): distance-bounded **only** when the
+    /// source returns a valid authenticated [`ChannelSoundingMeasurement`].
+    /// Otherwise the provider falls back fail-closed to the relay-vulnerable
+    /// GATT/passive path.
+    ChannelSounding,
 }
 
 impl BleRangingSecurity {
-    /// Whether this mode provides PHY-level distance bounding. Always `false`
-    /// until a real channel-sounding source lands.
+    /// Whether this mode can provide PHY-level distance bounding.
+    ///
+    /// This describes the configured mode, not a guarantee about the evidence:
+    /// even in `ChannelSounding` mode, `distance_bounded` is `Some(true)` only
+    /// when the source actually returns a valid authenticated
+    /// [`ChannelSoundingMeasurement`]. Without one, the provider reports
+    /// `Some(false)`.
     pub fn is_distance_bounded(self) -> bool {
-        false
-    }
-
-    /// The confidence ceiling for this mode. Always capped at
-    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`] until a distance-bounded mode exists.
-    fn confidence_ceiling(self, base_confidence: f64) -> f64 {
-        let _ = self;
-        base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
+        matches!(self, BleRangingSecurity::ChannelSounding)
     }
 }
 
@@ -147,7 +169,41 @@ impl BleAdvertisement {
     }
 }
 
-/// The hardware abstraction the native/FFI layer implements.
+/// A BLE 6.x Channel Sounding measurement returned by a native source.
+///
+/// The native layer fills this only after it has actually performed a Channel
+/// Sounding procedure (phase-based ranging plus an RTT cross-check with
+/// cryptographically scrambled packets) against the beacon. A distance alone is
+/// not enough: the provider reports `distance_bounded = Some(true)` only when
+/// [`authenticated`](Self::authenticated) is `true` and the distance is
+/// structurally valid (finite, non-negative, and within
+/// [`CHANNEL_SOUNDING_MAX_DISTANCE_M`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelSoundingMeasurement {
+    /// PBR + RTT distance estimate in metres.
+    pub distance_m: f64,
+    /// Whether the native layer authenticated the measurement (for example, it
+    /// verified the CS procedure used cryptographically scrambled packets and a
+    /// consistent RTT cross-check). An unauthenticated or PBR-only reading must
+    /// leave this `false`; the provider then treats it as no measurement.
+    pub authenticated: bool,
+}
+
+impl ChannelSoundingMeasurement {
+    /// Whether this is a valid, authenticated distance measurement.
+    ///
+    /// `NaN`, infinities, negative distances, distances beyond
+    /// [`CHANNEL_SOUNDING_MAX_DISTANCE_M`], and unauthenticated readings are
+    /// all invalid; the provider then falls back fail-closed.
+    pub fn is_valid(&self) -> bool {
+        self.authenticated
+            && self.distance_m.is_finite()
+            && self.distance_m >= 0.0
+            && self.distance_m <= CHANNEL_SOUNDING_MAX_DISTANCE_M
+    }
+}
+
+/// The hardware abstraction the native layer implements.
 pub trait BleSource: Send + Sync {
     fn check_availability(&self) -> AvailabilityReport;
     fn request_permissions(&self) -> PermissionReport;
@@ -160,6 +216,28 @@ pub trait BleSource: Send + Sync {
     /// response; `Err` is an operational failure that must be propagated, not
     /// silently downgraded.
     fn gatt_challenge(&self, address: Vec<u8>, challenge: Vec<u8>) -> Result<Option<Vec<u8>>>;
+
+    /// Perform BLE Channel Sounding against `address`, bound to `challenge`
+    /// (the challenge nonce bytes), and return the measured distance.
+    ///
+    /// `Ok(None)` means Channel Sounding is unavailable or failed to resolve, or
+    /// that the source cannot authenticate the measurement; the caller falls
+    /// back fail-closed to the relay-vulnerable GATT/passive path.
+    /// `Ok(Some(measurement))` is used only when
+    /// [`ChannelSoundingMeasurement::is_valid`] holds. `Err` is an operational
+    /// failure and is propagated, not silently downgraded.
+    ///
+    /// The default implementation returns `Ok(None)`, so existing sources that
+    /// only support scanning and GATT keep compiling and never fabricate a
+    /// distance bound.
+    fn channel_sounding(
+        &self,
+        address: Vec<u8>,
+        challenge: Vec<u8>,
+    ) -> Result<Option<ChannelSoundingMeasurement>> {
+        let _ = (address, challenge);
+        Ok(None)
+    }
 }
 
 /// Tunable thresholds for the BLE provider.
@@ -183,13 +261,16 @@ pub struct BleProviderConfig {
     /// Upper confidence bound for a passive (no GATT) beacon.
     pub passive_confidence_cap: f64,
     /// How BLE ranging is performed. Only [`BleRangingSecurity::ChannelSounding`]
-    /// may reach the full `base_confidence`; passive RSSI and GATT
-    /// challenge-response are capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`].
-    /// Defaults to [`BleRangingSecurity::GattChallengeResponse`].
+    /// may reach the full `base_confidence`, and only when the source returns a
+    /// valid authenticated [`ChannelSoundingMeasurement`]; passive RSSI, GATT
+    /// challenge-response, and failed/invalid Channel Sounding attempts are
+    /// capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. Defaults to
+    /// [`BleRangingSecurity::GattChallengeResponse`].
     pub ranging_security: BleRangingSecurity,
-    /// Upper confidence bound for a distance-bounded range. GATT / passive are
-    /// capped at [`RELAY_VULNERABLE_CONFIDENCE_CAP`] regardless of this value.
-    /// Must be within [0, 1].
+    /// Upper confidence bound for a distance-bounded Channel Sounding range.
+    /// GATT / passive / failed Channel Sounding attempts are capped at
+    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`] regardless of this value. Must be
+    /// within [0, 1].
     pub base_confidence: f64,
 }
 
@@ -354,8 +435,67 @@ impl BlePresenceProvider {
         }
     }
 
-    /// Evaluate a trusted, fresh, in-range beacon: GATT challenge-response when
-    /// possible, otherwise passive.
+    /// Passive (RSSI-only) evidence, capped at `passive_confidence_cap` and
+    /// never distance-bounded.
+    fn passive_evidence(
+        &self,
+        challenge: &PresenceChallenge,
+        now_ms: u64,
+        proximity: f64,
+    ) -> PresenceEvidence {
+        let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
+        self.evidence(
+            challenge,
+            now_ms,
+            confidence,
+            Some(AntiSpoofSignals {
+                distance_bounded: Some(false),
+                ..AntiSpoofSignals::default()
+            }),
+        )
+    }
+
+    /// Attempt BLE Channel Sounding for `ad`.
+    ///
+    /// Returns `Ok(Some(evidence))` only when the source provides a valid,
+    /// authenticated measurement. The evidence is distance-bounded even when
+    /// the measured distance is outside `proximity_threshold_m` (it then has
+    /// zero confidence, so the claim is rejected). Returns `Ok(None)` when the
+    /// source has no CS capability or the measurement is invalid, so the caller
+    /// can fall back fail-closed to the relay-vulnerable GATT/passive path.
+    fn channel_sounding_evidence(
+        &self,
+        challenge: &PresenceChallenge,
+        ad: &BleAdvertisement,
+        now_ms: u64,
+    ) -> Result<Option<PresenceEvidence>> {
+        let challenge_bytes = challenge.nonce.as_bytes().to_vec();
+        let measurement = match self
+            .source
+            .channel_sounding(ad.address.clone(), challenge_bytes)?
+        {
+            Some(measurement) if measurement.is_valid() => measurement,
+            // No authenticated, plausible measurement: fail closed to the
+            // relay-vulnerable fallback path.
+            _ => return Ok(None),
+        };
+
+        let proximity = proximity_factor(measurement.distance_m, self.config.proximity_threshold_m);
+        let confidence = (self.config.base_confidence * proximity).clamp(0.0, 1.0);
+        Ok(Some(self.evidence(
+            challenge,
+            now_ms,
+            confidence,
+            Some(AntiSpoofSignals {
+                distance_bounded: Some(true),
+                ..AntiSpoofSignals::default()
+            }),
+        )))
+    }
+
+    /// Evaluate a trusted, fresh, in-range beacon on the relay-vulnerable
+    /// fallback paths: GATT challenge-response when a secret and service are
+    /// available, otherwise passive RSSI. Never reports a distance bound.
     fn evaluate(
         &self,
         challenge: &PresenceChallenge,
@@ -364,23 +504,13 @@ impl BlePresenceProvider {
         distance_m: f64,
     ) -> Result<PresenceEvidence> {
         let proximity = proximity_factor(distance_m, self.config.proximity_threshold_m);
-        let distance_bounded = self.config.ranging_security.is_distance_bounded();
 
         // Without a secret (or in explicit passive mode) there is nothing to
         // verify, so the observation stays passive.
         if self.challenge_secret.is_empty()
             || self.config.ranging_security == BleRangingSecurity::Passive
         {
-            let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-            return Ok(self.evidence(
-                challenge,
-                now_ms,
-                confidence,
-                Some(AntiSpoofSignals {
-                    distance_bounded: Some(false),
-                    ..AntiSpoofSignals::default()
-                }),
-            ));
+            return Ok(self.passive_evidence(challenge, now_ms, proximity));
         }
 
         let challenge_bytes = challenge.nonce.as_bytes().to_vec();
@@ -391,18 +521,7 @@ impl BlePresenceProvider {
         {
             Some(bytes) => bytes,
             // The beacon offers no GATT challenge-response: passive.
-            None => {
-                let confidence = (self.config.passive_confidence_cap * proximity).clamp(0.0, 1.0);
-                return Ok(self.evidence(
-                    challenge,
-                    now_ms,
-                    confidence,
-                    Some(AntiSpoofSignals {
-                        distance_bounded: Some(false),
-                        ..AntiSpoofSignals::default()
-                    }),
-                ));
-            }
+            None => return Ok(self.passive_evidence(challenge, now_ms, proximity)),
         };
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -434,17 +553,20 @@ impl BlePresenceProvider {
             ));
         }
 
+        // GATT proves secret possession, not distance: always relay-vulnerable,
+        // even when the configured mode is Channel Sounding and the CS attempt
+        // above fell back. `distance_bounded` reflects the actual path used.
         let ceiling = self
             .config
-            .ranging_security
-            .confidence_ceiling(self.config.base_confidence);
+            .base_confidence
+            .min(RELAY_VULNERABLE_CONFIDENCE_CAP);
         let confidence = (ceiling * proximity).clamp(0.0, 1.0);
         Ok(self.evidence(
             challenge,
             now_ms,
             confidence,
             Some(AntiSpoofSignals {
-                distance_bounded: Some(distance_bounded),
+                distance_bounded: Some(false),
                 ..AntiSpoofSignals::default()
             }),
         ))
@@ -481,7 +603,19 @@ impl PresenceProvider for BlePresenceProvider {
             if now_ms - ad.scanned_at_ms > self.config.max_scan_age_ms {
                 continue;
             }
-            // Distance requires a known transmit power.
+            // BLE Channel Sounding is the only path that can prove a distance
+            // bound. It does not depend on an RSSI estimate, so try it for any
+            // trusted, fresh beacon; the measured distance decides acceptance.
+            if self.config.ranging_security == BleRangingSecurity::ChannelSounding {
+                if let Some(evidence) = self.channel_sounding_evidence(challenge, ad, now_ms)? {
+                    return Ok(evidence);
+                }
+                // No valid authenticated measurement: fall through fail-closed
+                // to the RSSI-gated passive/GATT path.
+            }
+
+            // The fallback paths can only use an RSSI distance, which requires
+            // a known transmit power.
             let tx_power = match ad.tx_power_dbm {
                 Some(p) => p,
                 None => continue,
@@ -502,9 +636,9 @@ impl PresenceProvider for BlePresenceProvider {
     }
 }
 
-/// Proximity factor in `(0, 1]`: how close `distance_m` is to zero relative to
-/// `threshold_m`. The caller guarantees `distance_m < threshold_m`, so the
-/// result is strictly positive.
+/// Proximity factor in `[0, 1]`: how close `distance_m` is to zero relative to
+/// `threshold_m`. An in-range distance yields a strictly positive factor; a
+/// distance at or beyond `threshold_m` yields `0.0`.
 fn proximity_factor(distance_m: f64, threshold_m: f64) -> f64 {
     (1.0 - distance_m / threshold_m).clamp(0.0, 1.0)
 }

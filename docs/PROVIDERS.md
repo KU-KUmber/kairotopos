@@ -33,11 +33,13 @@ ceiling; self-asserted sensor claims are capped well below `1.0` by design.
 | Provider | Nature | Confidence ceiling |
 | --- | --- | --- |
 | `qr-dynamic` | challenge-response (TOTP + nonce) | `1.0` (full proof) |
-| `gnss` | self-asserted location | `base_confidence = 0.9`, scaled down |
+| `gnss` | self-asserted location | `base_confidence = 0.45`, scaled down |
 | `ble` (passive) | self-asserted proximity | `passive_confidence_cap = 0.45` |
-| `ble` (GATT) | challenge-response | `base_confidence = 0.9` |
+| `ble` (GATT) | challenge-response (secret possession, relayable) | `0.45` (capped, not `base_confidence`) |
+| `ble` (Channel Sounding) | authenticated PBR + RTT, only with a valid measurement | `base_confidence = 0.9` (fallback: `0.45`) |
 | `wifi` (RSSI-only) | self-asserted proximity | `RSSI_ONLY_CONFIDENCE_CAP = 0.45` |
-| `wifi` (RTT) | self-asserted + ranging | `base_confidence = 0.85` |
+| `wifi` (unauthenticated FTM / RSSI / NAN RTT) | self-asserted ranging (relayable) | capped at `0.45` |
+| `wifi` (SecureFtm80211az / Wi-Fi PD) | authenticated distance-bounded ranging (per measurement) | up to `base_confidence` (`0.45` default) |
 | `ip-net` | self-asserted network context | `base_confidence = 0.45` |
 | `cellular` (with TA) | self-asserted cell identity | `base_confidence = 0.45` |
 | `cellular` (no TA) | self-asserted cell identity | `0.2` |
@@ -100,40 +102,70 @@ the device is inside a geofence.
   `recent_fixes(window_ms) -> Vec<GnssFix>`.
 - **Config**: `max_velocity_mps` `250.0`, `min_satellites` `4`,
   `max_horizontal_accuracy_m` `50.0`, `max_fix_age_ms` `30_000`,
-  `velocity_window_ms` `10_000`, `base_confidence` `0.9`.
-- **Confidence**: `base_confidence × accuracy_factor × satellite_factor`,
-  clamped to `[0,1]` — never reaches `1.0`.
+  `velocity_window_ms` `10_000`, `base_confidence` `0.45`.
+- **Confidence**: `base_confidence × accuracy_factor × satellite_factor ×
+  constellation_factor × cn0_factor × osnma_factor`, clamped to `[0,1]` — never
+  reaches `1.0`. `GnssFix` also carries **client hints** `osnma_authenticated`,
+  `constellation_count` and `mean_cn0_dbhz`; a hint can only lower confidence
+  (an OSNMA-unauthenticated fix gets × 0.5), never raise the ceiling.
 - **Anti-spoof**: `mock_location_detected: Some(true)` when `is_mocked`;
-  `velocity_anomaly: Some(true)` on the trailing-window velocity check.
+  `velocity_anomaly: Some(true)` on the trailing-window velocity check. The
+  OSNMA/constellation/C/N0 hints are echoed into `raw` for server re-verification.
 
 ### `ble` — `kairotopos-provider-ble`
 
-iBeacon/Eddystone scanning + RSSI distance, with an optional GATT
-HMAC-SHA256 challenge-response for strong proof.
+iBeacon/Eddystone scanning + RSSI distance, an optional GATT HMAC-SHA256
+challenge-response (secret possession only), and BLE 6.x Channel Sounding (PBR
++ RTT) as the real distance-bound path.
 
-- **Source**: `BleSource` — `scan(timeout_ms)`, `gatt_challenge(address, challenge)`.
+- **Source**: `BleSource` — `scan(timeout_ms)`, `gatt_challenge(address, challenge)`,
+  `channel_sounding(address, challenge) -> Option<ChannelSoundingMeasurement>`
+  (default `Ok(None)`; native-Rust only — the UniFFI callback bridge exposes
+  scanning and GATT only).
 - **Config**: `proximity_threshold_m` `5.0`, `path_loss_exponent` `2.0`,
   `trusted_uuids`/`trusted_addresses` `[]`, `max_scan_age_ms` `10_000`,
   `gatt_latency_ms` `1_000`, `passive_confidence_cap` `0.45`,
-  `base_confidence` `0.9`.
-- **Confidence**: passive = `passive_confidence_cap × proximity` (≤ `0.45`);
-  GATT-verified = `base_confidence × proximity` (≤ `0.9`).
-- **Anti-spoof**: GATT latency over budget → `timestamp_delta_ms`; wrong
-  response → `replay_detected: Some(true)`.
+  `ranging_security` `GattChallengeResponse` (`Passive` | `GattChallengeResponse`
+  | `ChannelSounding`), `base_confidence` `0.9`.
+- **Confidence**:
+  - passive = `passive_confidence_cap × proximity` (≤ `0.45`);
+  - GATT-verified = `min(base_confidence, 0.45) × proximity` (≤ `0.45`; a relay
+    adds well under the latency budget, so GATT is not a distance bound);
+  - Channel Sounding with a valid authenticated measurement =
+    `base_confidence × proximity` (≤ `0.9`, using the measured distance);
+    `None`, unauthenticated, `NaN`/negative, or implausible (> 150 m)
+    measurements fall back fail-closed to the GATT/passive path (≤ `0.45`).
+- **Anti-spoof**: `distance_bounded = Some(true)` only for a valid authenticated
+  Channel Sounding measurement; every other path (including Channel Sounding
+  fallbacks) reports `Some(false)`. GATT latency over budget →
+  `timestamp_delta_ms`; wrong response → `replay_detected: Some(true)`.
+  `distance_bounded` is a client-side claim; only an attested payload makes it
+  meaningful.
+- **FFI**: the `BleRangingSecurity` mirror has `Passive` and
+  `GattChallengeResponse` only; a core `ChannelSounding` selection maps
+  fail-closed to `GattChallengeResponse` until a native CS callback exists.
 
 ### `wifi` — `kairotopos-provider-wifi`
 
 BSSID matching + RSSI path-loss distance, with 802.11mc RTT corroboration.
 
-- **Source**: `WifiSource` — `scan()`, `range(bssid)`.
+- **Source**: `WifiSource` — `scan()`, `range(bssid) -> Option<WifiRange>`, where
+  `WifiRange { distance_m, security }` reports the **actual** ranging mode of the
+  measurement (`WifiAp.rtt_security: Option<WifiRangingSecurity>`).
 - **Config**: `trusted_bssids` `[]`, `proximity_threshold_m` `50.0`,
   `path_loss_exponent` `3.0`, `min_independent_aps` `3`, `max_rtt_distance_m`
-  `50.0`, `rssi_rtt_disagreement_m` `15.0`, `base_confidence` `0.85`.
-- **Confidence**: RSSI-only = `min(0.45, base_confidence)` (i.e. `0.45`); with
-  RTT corroboration = `base_confidence` (`0.85`).
-- **Anti-spoof**: amplifier heuristic and RSSI/RTT relay disagreement are
-  recorded in `raw` (`"amplifier_detected"`, `"relay_detected"`), not in
-  structured `AntiSpoofSignals` (`anti_spoof` stays `None`).
+  `50.0`, `rssi_rtt_disagreement_m` `15.0`, `ranging_security`
+  `FtmUnauthenticated` (`RssiOnly` | `FtmUnauthenticated` | `SecureFtm80211az` |
+  `WifiPd` | `NanRtt`), `base_confidence` `0.45`.
+- **Confidence**: only authenticated distance-bounded modes (`SecureFtm80211az`,
+  `WifiPd`) reach `base_confidence` (`0.45` default) — and only when the
+  measurement actually reports that mode; unauthenticated FTM, NAN RTT and
+  RSSI-only are capped at `0.45`. `distance_bounded = Some(true)` only for a
+  distance-bounded **actual** measurement mode (never from config alone).
+- **Anti-spoof**: `anti_spoof.distance_bounded` is set from the actual mode;
+  amplifier heuristic and RSSI/RTT relay disagreement are recorded in `raw`
+  (`"amplifier_detected"`, `"relay_detected"`). `distance_bounded` is a
+  client-side claim; only an attested payload makes it meaningful.
 
 ### `ip-net` — `kairotopos-provider-ip-net`
 

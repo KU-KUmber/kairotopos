@@ -97,8 +97,11 @@ is not classified — e.g. a new field added by a future provider without
 updating the table — is **dropped**. `Standard` drops only the precise
 identifiers (and keeps coarse/derived and unknown fields); `Audit` keeps
 everything. Precise coordinates (`latitude`, `longitude`, `altitude_m`, …) are
-classified defensively as precise identifiers even though the bundled providers
-do not emit them into `raw`.
+classified defensively as precise identifiers **regardless of the provider id**
+even though the bundled providers do not emit them into `raw`. The
+safe-summary allowlist is matched **by field name only** (provider-agnostic,
+because summaries such as `reason`, `distance_m`, `t_ms` are shared across
+providers): do not reuse those names for identifying data.
 
 ### 2.2 What always remains (for audit)
 

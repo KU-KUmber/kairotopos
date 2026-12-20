@@ -12,13 +12,20 @@ Reference code: [`crates/provider-uwb/src/lib.rs`](../crates/provider-uwb/src/li
 [`crates/core/src/types.rs`](../crates/core/src/types.rs)
 (`AntiSpoofSignals.distance_bounded` / `relay_detected`).
 
-> **Status note.** The provider-side half of **P0-5 is already done**: `uwb` has
-> `UwbSecurityMode { ApplicationToken, StaticSts, ProvisionedSts }`, only
+> **Status note.** The provider-side taxonomy is in place: `uwb` has
+> `UwbSecurityMode { ApplicationToken, StaticSts, ProvisionedSts }` (only
 > `ProvisionedSts` reports `distance_bounded = Some(true)` and reaches
-> `base_confidence = 0.95`, while the other modes are capped at `0.45`
-> ([`provider-uwb/src/lib.rs`](../crates/provider-uwb/src/lib.rs)). What remains
-> is: (a) the *native* layer that actually provisions STS, (b) the same
-> `security_mode` treatment for **wi-fi** and **ble**, and (c) the honest docs.
+> `base_confidence = 0.95`), `wifi` has `WifiRangingSecurity` with a
+> per-measurement `WifiRange`, and `ble` has `BleRangingSecurity` with a real
+> `BleSource::channel_sounding` contract. In every case
+> `distance_bounded = Some(true)` is tied to what the source actually reports
+> for that measurement (a secure-session token, per-measurement security mode,
+> or an authenticated CS measurement), never to a confidence setting alone;
+> relayable paths stay capped at `0.45`. What remains is the *native* work:
+> provisioning STS, secure FTM/Wi-Fi PD, and an Android 16 `RangingManager`
+> `BLE_CS` implementation (plus a UniFFI callback for Channel Sounding; the
+> FFI mirror is GATT/passive only). The claim is only trustworthy when the
+> payload is attested (P0-2).
 
 ---
 
@@ -99,10 +106,22 @@ Each variant maps to `distance_bounded` and a **confidence ceiling**:
 
 | Mode | `distance_bounded` | Confidence ceiling |
 | --- | --- | --- |
-| `ProvisionedSts` / `ChannelSounding` / `WifiPd` / `SecureFtm80211az` | `Some(true)` | full `base_confidence` |
+| `ProvisionedSts` / `WifiPd` / `SecureFtm80211az` | `Some(true)` | full `base_confidence` |
+| `ChannelSounding` | `Some(true)` **only with a valid authenticated CS measurement**; otherwise the fallback reports `Some(false)` | full `base_confidence` on success, `0.45` on fallback |
 | `StaticSts` / `FtmUnauthenticated` / `NanRtt` / `GattChallengeResponse` | `Some(false)` | `0.45` |
 | `ApplicationToken` / `RssiOnly` / `Passive` | `Some(false)` | `0.45` (or lower) |
 | Apple NearbyInteraction | `Some(true)` **only under attestation** (P0-2) | moderate (`0.45`–`0.7`) |
+
+BLE Channel Sounding is gated on the measurement, not on configuration.
+`BleSource::channel_sounding` returns a `ChannelSoundingMeasurement`
+(`distance_m` + `authenticated`); the provider reports
+`distance_bounded = Some(true)` and allows `base_confidence × proximity` only
+for a valid authenticated measurement (finite, non-negative, at most 150 m).
+`Ok(None)`, an unauthenticated reading, `NaN`/negative/implausible distances,
+or an operational absence of CS all fall back fail-closed to the GATT/passive
+path: capped at `0.45`, `distance_bounded = Some(false)`. Channel Sounding is
+native-Rust only for now; the FFI mirror maps a core `ChannelSounding` config
+fail-closed to `GattChallengeResponse`.
 
 ### 3.2 Providers to modify
 
@@ -114,12 +133,17 @@ Each variant maps to `distance_bounded` and a **confidence ceiling**:
    [`provider-wifi/src/lib.rs`](../crates/provider-wifi/src/lib.rs): default
    `base_confidence = 0.85` — RESEARCH §6.7 calls this too high). RSSI-only stays
    0.45; reserve ≥0.7 for `SecureFtm80211az`/`WifiPd`. Document **no iOS Wi-Fi RTT**.
-3. **`provider-ble`** — add a Channel-Sounding path (native `RangingManager`
-   `BLE_CS`); **stop treating `gatt_latency_ms` as an anti-relay signal**
-   (it proves freshness, not distance — the current doc comment claims "a network
-   relay cannot meet the latency bound", which is wrong: a relay adds well under
-   1000 ms). Require LE Secure Connections + bonded identity for the GATT path.
-   Remove Eddystone as a forward-looking format (it is discontinued).
+3. **`provider-ble`** — **provider-side Channel Sounding contract in place**:
+   `BleSource::channel_sounding` returns a `ChannelSoundingMeasurement`; only a
+   valid authenticated measurement reports `distance_bounded = Some(true)` and
+   reaches `base_confidence`, otherwise the provider falls back fail-closed to
+   the GATT/passive path (capped at `0.45`, `distance_bounded = Some(false)`).
+   Still native work: an Android 16 `RangingManager` `BLE_CS` implementation
+   and a UniFFI callback for it (the FFI mirror exposes only `Passive` and
+   `GattChallengeResponse`, mapping core `ChannelSounding` fail-closed). GATT
+   latency proves freshness, not distance, and is not an anti-relay signal;
+   requiring LE Secure Connections + bonded identity for GATT remains open.
+   Eddystone is legacy-only (discontinued).
 
 ### 3.3 Server side: `distance_bounded` is a *claim*, not a re-verifiable fact
 
@@ -174,7 +198,7 @@ which factors are distance-bounded vs relayable.
 | **P1-1b — ble honesty** | add `BleRangingSecurity`; relabel GATT latency (freshness, not anti-relay); require LE Secure Connections + bonded identity; remove Eddystone | overlaps **P1-2** BLE rework |
 | **P1-1c — policy + server** | add `Policy.require_distance_bounded`; server cross-checks distance vs geofence; document that `distance_bounded` is attestation-gated | depends on P0-2 for the *claim* to be meaningful |
 | **P1-1d — native/FFI** | AndroidX UWB `CONFIG_PROVISIONED_*` + FiRa 4.1; Android 16 `RangingManager` (UWB, `BLE_CS`, Wi-Fi NAN RTT); Apple `NearbyInteraction` (UWB + BLE-CS accessory) | `uniffi` upgrade (P1-7), native capability matrix |
-| **P1-2 — BLE rework** | BLE 6.x Channel Sounding (PBR + RTT) as the real distance-bound path; demote passive RSSI; bonded GATT | follows P1-1b |
+| **P1-2 — BLE rework** | BLE 6.x Channel Sounding (PBR + RTT) as the real distance-bound path; demote passive RSSI; bonded GATT. **Provider-side CS contract done** (`BleSource::channel_sounding`, authenticated-measurement gating, fail-closed fallback); native `BLE_CS`, its UniFFI callback, and bonded GATT remain | follows P1-1b |
 | **P1-5 — attestation breadth** | the trust anchor for `distance_bounded` | P0-2 already scoped |
 
 **Order rationale.** Do the **pure-logic recalibration first** (P1-1a/b) — it is

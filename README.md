@@ -61,7 +61,7 @@ flowchart LR
 | [`kairotopos-totp`](./crates/totp) | RFC 6238 TOTP/HOTP and base32 primitives | ✅ implemented |
 | [`kairotopos-provider-qr-dynamic`](./crates/provider-qr-dynamic) | Dynamic QR + TOTP presence provider (anti-replay) | ✅ implemented |
 | [`kairotopos-provider-gnss`](./crates/provider-gnss) | GNSS: geofencing, mock-location and velocity-anomaly checks | ✅ implemented |
-| [`kairotopos-provider-ble`](./crates/provider-ble) | BLE: iBeacon/Eddystone, RSSI distance, GATT challenge-response | ✅ implemented |
+| [`kairotopos-provider-ble`](./crates/provider-ble) | BLE: iBeacon/Eddystone, RSSI distance, GATT challenge-response, Channel Sounding | ✅ implemented |
 | [`kairotopos-provider-wifi`](./crates/provider-wifi) | Wi-Fi: BSSID matching, RSSI path-loss, 802.11mc RTT | ✅ implemented |
 | [`kairotopos-provider-ip-net`](./crates/provider-ip-net) | IP/network egress: ASN, RTT, datacenter/VPN detection | ✅ implemented |
 | [`kairotopos-provider-cellular`](./crates/provider-cellular) | Cellular: trusted cell + timing-advance distance | ✅ implemented |
@@ -257,7 +257,7 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 ### 1. Radiofrequency & Network
 
 - `provider-gnss` — GPS/GLONASS/Galileo, geofencing, ephemeris and `isMocked` spoofing checks. ✅
-- `provider-ble` — iBeacon/Eddystone scanning, RSSI distance, GATT crypto challenge-response. ✅
+- `provider-ble` — iBeacon/Eddystone scanning, RSSI distance, GATT crypto challenge-response, BLE 6.x Channel Sounding. ✅
 - `provider-wifi` — BSSID matching, radio fingerprinting, Wi-Fi RTT (802.11mc). ✅
 - `provider-uwb` — Ultra-Wideband ToF distance/angle (±10 cm) with relay protection. ✅
 - `provider-nfc` — ≤4 cm near-field, NDEF and NTAG 424 DNA crypto signatures. ✅
@@ -337,6 +337,11 @@ kairotopos/
     ├── verifier/            # server-side validation
     └── ffi/                 # uniffi-rs bindings
 ```
+
+## Release
+
+Release history lives in [`CHANGELOG.md`](./CHANGELOG.md); the tag/build/publish
+checklist is in [`docs/RELEASE.md`](./docs/RELEASE.md).
 
 ## Development
 

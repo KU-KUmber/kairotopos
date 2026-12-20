@@ -87,10 +87,17 @@ pub fn field_action(provider_id: &str, field: &str, profile: PrivacyProfile) -> 
 }
 
 /// Precise identifiers: kept only in `Audit` (the server sees the IP at the
-/// transport layer anyway; cell/tag/peer ids have no hook). Also covers
-/// precise coordinates defensively, so a provider that starts emitting them
-/// cannot leak them under `Minimal`/`Standard` without being noticed here.
+/// transport layer anyway; cell/tag/peer ids have no hook). Precise
+/// coordinate field names are treated as identifiers **regardless of the
+/// provider id**, so no provider that starts emitting them can leak them under
+/// `Minimal`/`Standard` without being noticed here.
 fn is_precise_identifier(provider_id: &str, field: &str) -> bool {
+    if matches!(
+        field,
+        "latitude" | "longitude" | "altitude_m" | "lat" | "lon"
+    ) {
+        return true;
+    }
     matches!(
         (provider_id, field),
         ("ip-net", "source_ip")
@@ -99,11 +106,6 @@ fn is_precise_identifier(provider_id: &str, field: &str) -> bool {
             | ("nfc", "uid_hex")
             | ("uwb", "peer_id")
             | ("uwb", "uwb_peer_id")
-            | ("gnss", "latitude")
-            | ("gnss", "longitude")
-            | ("gnss", "altitude_m")
-            | ("gnss", "lat")
-            | ("gnss", "lon")
     )
 }
 
@@ -146,8 +148,11 @@ fn is_hook_required(provider_id: &str, field: &str) -> bool {
 /// signal levels, timings, reason codes) that `Minimal` keeps. Everything not
 /// listed here (and not hook-required) is dropped under `Minimal`.
 ///
-/// This is the complete set of `raw` keys emitted by the bundled providers;
-/// a new provider field must be added here deliberately.
+/// **Match is by field name only** (provider-agnostic), because many summaries
+/// (`reason`, `distance_m`, `t_ms`, `signal_dbm`, …) are shared across
+/// providers. This is the complete set of `raw` keys emitted by the bundled
+/// providers; when a new provider field is added, audit this list — and do not
+/// reuse one of these names for identifying data (it would be kept).
 const SAFE_SUMMARY_FIELDS: &[&str] = &[
     "age_ms",
     "allowed_azimuth_max_deg",

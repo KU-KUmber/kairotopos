@@ -1,11 +1,21 @@
 //! BLE `*Source` callback bridge.
 //!
-//! `kairotopos-provider-ble` consumes advertisements and GATT responses through
-//! its [`kairotopos_provider_ble::BleSource`] trait. This module exposes that
-//! seam to Swift/Kotlin: [`BleSourceCallback`] mirrors the trait with FFI-safe
+//! `kairotopos-provider-ble` consumes advertisements, GATT responses, and
+//! Channel Sounding measurements through its
+//! [`kairotopos_provider_ble::BleSource`] trait. This module exposes that seam
+//! to Swift/Kotlin: [`BleSourceCallback`] mirrors the trait with FFI-safe
 //! reading mirrors, [`CallbackBleSource`] adapts a foreign implementation to
 //! the real `BleSource` trait, and the exported functions run the unmodified
 //! [`kairotopos_provider_ble::BlePresenceProvider`] over it.
+//!
+//! **Channel Sounding is native-Rust only for now.** The callback interface
+//! exposes scanning and GATT challenge-response only; it has no method that can
+//! return a Channel Sounding measurement, so [`BleRangingSecurity`] has no
+//! `ChannelSounding` variant here. A native Rust [`BleSource`] can implement
+//! [`kairotopos_provider_ble::BleSource::channel_sounding`] and select
+//! `ChannelSounding`; over FFI that selection always falls back fail-closed to
+//! the GATT/passive path. Exposing CS to Swift/Kotlin requires extending
+//! [`BleSourceCallback`] with a measurement callback.
 //!
 //! ```text
 //! Swift/Kotlin (CoreBluetooth / Android BluetoothLeScanner + GATT)
@@ -208,8 +218,11 @@ impl From<&CoreBleAdvertisement> for BleAdvertisement {
 
 /// FFI mirror of `kairotopos_provider_ble::BleRangingSecurity`.
 ///
-/// No BLE mode is currently distance-bounded; both passive RSSI and GATT
-/// challenge-response are relayable and capped at `0.45`.
+/// Both variants are relayable and capped at `0.45`. BLE Channel Sounding is
+/// **not** exposed over FFI yet: [`BleSourceCallback`] cannot return a Channel
+/// Sounding measurement, so there is no `ChannelSounding` variant here. It is
+/// available to native Rust sources only; see
+/// [`kairotopos_provider_ble::BleRangingSecurity::ChannelSounding`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BleRangingSecurity {
     /// Passive RSSI proximity hint.
@@ -226,10 +239,17 @@ impl BleRangingSecurity {
         }
     }
 
+    /// Convert from the provider's ranging mode.
+    ///
+    /// Channel Sounding is native-Rust only (the callback interface cannot
+    /// supply a measurement), so it maps fail-closed to
+    /// [`Self::GattChallengeResponse`]: the provider is capped at `0.45` and
+    /// never reports `distance_bounded = Some(true)`.
     pub fn from_core(mode: CoreBleRangingSecurity) -> Self {
         match mode {
             CoreBleRangingSecurity::Passive => Self::Passive,
             CoreBleRangingSecurity::GattChallengeResponse => Self::GattChallengeResponse,
+            CoreBleRangingSecurity::ChannelSounding => Self::GattChallengeResponse,
         }
     }
 }
@@ -329,6 +349,8 @@ impl From<&CoreBleProviderConfig> for BleProviderConfig {
 /// Mirrors [`kairotopos_provider_ble::BleSource`] method-for-method, with
 /// FFI-safe types. Swift/Kotlin implement this over CoreBluetooth / Android
 /// BLE and hand an instance to [`ble_verify`] or [`ble_verify_with_config`].
+/// Channel Sounding is not part of this callback interface yet; a native Rust
+/// `BleSource` can provide it through `BleSource::channel_sounding`.
 #[uniffi::export(callback_interface)]
 pub trait BleSourceCallback: Send + Sync {
     /// Whether BLE scanning/GATT is currently usable on this device.
@@ -436,6 +458,9 @@ pub fn ble_verify(
 ///
 /// * `config` — trust anchors and thresholds (mirrors `BleProviderConfig`;
 ///   invalid values are sanitized to defaults by the provider's `with_config`).
+///   Channel Sounding cannot be selected over FFI: the mirror has no such
+///   variant, and a core `ChannelSounding` mode maps fail-closed to
+///   `GattChallengeResponse`.
 /// * `challenge_secret` — shared secret for the GATT challenge-response path.
 ///   `None` (or an empty secret) keeps the provider passive: every trusted
 ///   beacon is capped at `passive_confidence_cap`, and `gatt_challenge` is

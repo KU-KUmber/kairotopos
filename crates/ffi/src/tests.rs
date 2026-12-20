@@ -1672,6 +1672,40 @@ fn ble_callback_bridge_fails_closed_for_rejected_advertisements() {
     );
 }
 
+#[test]
+fn ble_channel_sounding_is_native_rust_only_and_maps_fail_closed_over_ffi() {
+    use kairotopos_provider_ble::BleProviderConfig as CoreBleProviderConfig;
+    use kairotopos_provider_ble::BleRangingSecurity as CoreBleRangingSecurity;
+
+    // The callback interface has no Channel Sounding method, so the FFI mirror
+    // does not expose the variant. A core config that selects Channel Sounding
+    // must degrade fail-closed to the relay-vulnerable GATT path, never to a
+    // fabricated distance-bounded claim.
+    let core = CoreBleProviderConfig {
+        ranging_security: CoreBleRangingSecurity::ChannelSounding,
+        base_confidence: 0.9,
+        ..CoreBleProviderConfig::default()
+    };
+    let mirrored = BleProviderConfig::from_core(&core);
+    assert_eq!(
+        mirrored.ranging_security,
+        BleRangingSecurity::GattChallengeResponse
+    );
+    assert_eq!(
+        mirrored.to_core().ranging_security,
+        CoreBleRangingSecurity::GattChallengeResponse
+    );
+
+    assert_eq!(
+        BleRangingSecurity::Passive.to_core(),
+        CoreBleRangingSecurity::Passive
+    );
+    assert_eq!(
+        BleRangingSecurity::GattChallengeResponse.to_core(),
+        CoreBleRangingSecurity::GattChallengeResponse
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Wi-Fi callback bridge
 // ---------------------------------------------------------------------------

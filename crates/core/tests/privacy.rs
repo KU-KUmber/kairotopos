@@ -435,6 +435,15 @@ fn unknown_provider_field_defaults_to_drop() {
     assert!(!kept(&redacted, "longitude"));
     // "accuracy_m" is not on the allowlist either → default-deny.
     assert!(!kept(&redacted, "accuracy_m"));
+
+    // Coordinate field names are precise identifiers regardless of provider id:
+    // a non-gnss provider that starts emitting `latitude` is dropped from
+    // Standard too.
+    let cellular = evidence("cellular", raw(&[("latitude", Value::from(55.75))]));
+    assert!(!kept(
+        &redact_evidence(&cellular, PrivacyProfile::Standard),
+        "latitude"
+    ));
 }
 
 #[test]
