@@ -38,6 +38,7 @@ fn gnss_policy() -> Policy {
         threshold: Some(0.5),
         fallbacks: Vec::new(),
         min_contributors: None,
+        privacy_profile: None,
     }
 }
 
@@ -570,6 +571,7 @@ fn rejects_policy_not_in_allowlist() {
         threshold: Some(0.5),
         fallbacks: Vec::new(),
         min_contributors: None,
+        privacy_profile: None,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -751,6 +753,7 @@ fn rejects_missing_required_provider() {
         threshold: Some(0.5),
         fallbacks: Vec::new(),
         min_contributors: None,
+        privacy_profile: None,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -1340,6 +1343,7 @@ fn server_detected_missing_provider_is_degraded_rejection() {
         threshold: Some(0.5),
         fallbacks: Vec::new(),
         min_contributors: None,
+        privacy_profile: None,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -1457,6 +1461,7 @@ fn zk_policy() -> Policy {
         threshold: Some(0.4),
         fallbacks: Vec::new(),
         min_contributors: None,
+        privacy_profile: None,
     }
 }
 

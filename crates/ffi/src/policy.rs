@@ -287,6 +287,9 @@ impl Policy {
             threshold: self.threshold,
             fallbacks: self.fallbacks.clone(),
             min_contributors,
+            // The FFI mirror does not yet expose a privacy profile; it always
+            // resolves to the conservative `Minimal` default.
+            privacy_profile: None,
         })
     }
 

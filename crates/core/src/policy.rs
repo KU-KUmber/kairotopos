@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::privacy::PrivacyProfile;
 use crate::types::{
     Contribution, EvaluationResult, PresenceDecision, PresenceEvidence, ProviderId,
 };
@@ -58,6 +59,12 @@ pub struct Policy {
     /// Ordered backup providers substituted for any unavailable primary.
     pub fallbacks: Vec<ProviderId>,
     pub min_contributors: Option<usize>,
+    /// Privacy profile governing how evidence `raw` is redacted before signing.
+    ///
+    /// `None` resolves to [`PrivacyProfile::Minimal`]. It is **not** part of the
+    /// signed payload, but **is** part of [`policy_hash`], so the profile is
+    /// cryptographically bound to the issued challenge.
+    pub privacy_profile: Option<PrivacyProfile>,
 }
 
 const DEFAULT_THRESHOLD: f64 = 0.5;
@@ -317,6 +324,7 @@ impl Policy {
             threshold: self.threshold.map(normalize_signed_zero),
             fallbacks: self.fallbacks.clone(),
             min_contributors: self.min_contributors,
+            privacy_profile: self.privacy_profile,
         }
     }
 }

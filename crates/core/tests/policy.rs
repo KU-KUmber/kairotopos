@@ -30,6 +30,7 @@ fn policy(rule: Rule) -> Policy {
         threshold: None,
         fallbacks: vec![],
         min_contributors: None,
+        privacy_profile: None,
     }
 }
 
@@ -98,6 +99,7 @@ fn min_contributors_forces_insufficient() {
         threshold: None,
         fallbacks: vec![],
         min_contributors: Some(2),
+        privacy_profile: None,
     };
     let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.0)]), false);
     assert_eq!(result.decision, PresenceDecision::Insufficient);

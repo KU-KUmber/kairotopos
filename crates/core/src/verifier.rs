@@ -84,9 +84,15 @@ impl PresenceVerifier {
             policy.clone()
         };
 
-        let result =
+        let mut result =
             self.engine
                 .evaluate_with_errors(&effective_policy, &evidence, &errors, degraded);
+
+        // Redact `raw` before the payload is signed: only `raw` is filtered, so
+        // the decision and confidence (computed above from unredacted evidence)
+        // are unaffected, while the signed payload carries no PII per profile.
+        let profile = crate::privacy::resolve_profile(effective_policy.privacy_profile);
+        crate::privacy::redact_contributions(&mut result, profile);
 
         let ttl_ms = attestation_ttl_ms.unwrap_or(DEFAULT_ATTESTATION_TTL_MS);
         Ok(PresencePayload {

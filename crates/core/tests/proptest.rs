@@ -208,6 +208,7 @@ fn policy() -> impl Strategy<Value = Policy> {
             threshold,
             fallbacks: vec![],
             min_contributors,
+            privacy_profile: None,
         })
 }
 
@@ -253,6 +254,7 @@ proptest! {
             threshold: None,
             fallbacks: vec![],
             min_contributors: None,
+            privacy_profile: None,
         };
         let evaluate = |confidence: f64| {
             let mut map = HashMap::new();
@@ -287,6 +289,7 @@ proptest! {
             threshold: Some(threshold),
             fallbacks: vec![],
             min_contributors: None,
+            privacy_profile: None,
         };
         let mut map = HashMap::new();
         map.insert(
