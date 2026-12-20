@@ -1,5 +1,8 @@
 //! Unit tests for the FFI mirror conversions, exported operations, and the
-//! GNSS callback bridge.
+//! `*Source` callback bridges (GNSS, BLE, Wi-Fi, UWB, NFC, TEE attestation,
+//! ultrasonic, and biometric).
+
+use std::sync::{Arc, Mutex};
 
 use kairotopos_core::challenge::DEFAULT_CHALLENGE_TTL_MS;
 use kairotopos_core::policy::Rule as CoreRule;
@@ -817,12 +820,12 @@ fn evaluate_policy_fuses_evidence_signals_degraded_and_missing_providers() {
     assert!(degraded.degraded);
     assert_eq!(degraded.decision, PresenceDecision::Accepted);
 
-    // Only GNSS contributes: any(...) = 0.0 → the `all` fails.
+    // Only GNSS contributes: any(...) = 0.0 в†’ the `all` fails.
     let only_gnss = evaluate_policy(policy.clone(), vec![evidence[0].clone()], false).unwrap();
     assert_eq!(only_gnss.decision, PresenceDecision::Rejected);
     assert_eq!(only_gnss.confidence, 0.0);
 
-    // Duplicate provider ids are ambiguous → rejected.
+    // Duplicate provider ids are ambiguous в†’ rejected.
     let duplicate = evaluate_policy(
         policy.clone(),
         vec![evidence[0].clone(), evidence[0].clone()],
@@ -1204,7 +1207,7 @@ fn gnss_callback_bridge_runs_the_provider_over_a_native_source() {
 fn gnss_callback_bridge_is_fail_closed_for_rejected_claims() {
     let challenge = build_challenge();
 
-    // OS-reported mock location → confidence 0 plus the anti-spoof flag.
+    // OS-reported mock location в†’ confidence 0 plus the anti-spoof flag.
     let mocked = MockGnssSource {
         fix: gnss_fix(55.7558, 37.6173, 5.0, true),
         ..MockGnssSource::healthy()
@@ -1216,7 +1219,7 @@ fn gnss_callback_bridge_is_fail_closed_for_rejected_claims() {
         Some(true)
     );
 
-    // A fix outside the 150 m geofence → confidence 0, not an error.
+    // A fix outside the 150 m geofence в†’ confidence 0, not an error.
     let far = MockGnssSource {
         fix: gnss_fix(55.7600, 37.6173, 5.0, false),
         ..MockGnssSource::healthy()
@@ -1308,5 +1311,1858 @@ fn gnss_callback_bridge_flags_velocity_anomaly() {
     assert_eq!(
         evidence.anti_spoof.as_ref().unwrap().velocity_anomaly,
         Some(true)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers for the non-GNSS callback bridges
+// ---------------------------------------------------------------------------
+
+/// Parse `PresenceEvidence::raw_json` as a JSON object for assertions.
+fn evidence_raw(evidence: &PresenceEvidence) -> serde_json::Value {
+    let raw = evidence
+        .raw_json
+        .as_deref()
+        .expect("evidence should carry raw_json");
+    serde_json::from_str(raw).expect("raw_json should be valid JSON")
+}
+
+/// Assert that `evidence` is a zero-confidence rejection carrying `reason` in
+/// `raw["rejection_reason"]`.
+fn assert_rejection(evidence: &PresenceEvidence, reason: &str) {
+    assert_eq!(
+        evidence.confidence, 0.0,
+        "expected a zero-confidence rejection ({reason})"
+    );
+    let raw = evidence_raw(evidence);
+    assert_eq!(
+        raw.get("rejection_reason")
+            .and_then(serde_json::Value::as_str),
+        Some(reason),
+        "unexpected raw evidence: {raw}"
+    );
+}
+
+/// Assert that `result` is an `FfiError::Provider` whose message contains
+/// `needle`.
+fn assert_provider_error(result: Result<PresenceEvidence, FfiError>, needle: &str) {
+    match result {
+        Err(FfiError::Provider(message)) => assert!(
+            message.contains(needle),
+            "unexpected provider error: {message}"
+        ),
+        other => panic!("expected a provider error containing {needle:?}, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BLE callback bridge
+// ---------------------------------------------------------------------------
+
+const BLE_ADDRESS: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01];
+const BLE_UUID: [u8; 16] = [0x11; 16];
+
+#[derive(Clone)]
+struct MockBleSource {
+    advertisements: Vec<BleAdvertisement>,
+    gatt_response: Option<Vec<u8>>,
+    scan_error: Option<String>,
+    gatt_error: Option<String>,
+    available: bool,
+    scan_timeouts: Arc<Mutex<Vec<u64>>>,
+    gatt_calls: Arc<Mutex<u32>>,
+}
+
+impl MockBleSource {
+    fn with_ads(advertisements: Vec<BleAdvertisement>) -> Self {
+        Self {
+            advertisements,
+            gatt_response: None,
+            scan_error: None,
+            gatt_error: None,
+            available: true,
+            scan_timeouts: Arc::new(Mutex::new(Vec::new())),
+            gatt_calls: Arc::new(Mutex::new(0)),
+        }
+    }
+}
+
+impl BleSourceCallback for MockBleSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("bluetooth disabled".to_string())
+            },
+            requires_permissions: true,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn scan(&self, timeout_ms: u64) -> Result<Vec<BleAdvertisement>, FfiError> {
+        self.scan_timeouts.lock().unwrap().push(timeout_ms);
+        match &self.scan_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.advertisements.clone()),
+        }
+    }
+
+    fn gatt_challenge(
+        &self,
+        _address: Vec<u8>,
+        _challenge: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, FfiError> {
+        *self.gatt_calls.lock().unwrap() += 1;
+        match &self.gatt_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.gatt_response.clone()),
+        }
+    }
+}
+
+/// A trustworthy-looking advertisement: RSSI -50 dBm at tx power -40 dBm gives
+/// `10^(10/20) = 3.162 m`, inside the default 5 m proximity threshold.
+fn ble_advertisement(
+    rssi_dbm: i32,
+    tx_power_dbm: Option<i32>,
+    scanned_at_ms: u64,
+) -> BleAdvertisement {
+    BleAdvertisement {
+        address: BLE_ADDRESS.to_vec(),
+        rssi_dbm,
+        tx_power_dbm,
+        service_uuids: Vec::new(),
+        manufacturer_data: None,
+        ibeacon: None,
+        eddystone_uid: None,
+        scanned_at_ms,
+    }
+}
+
+/// Expected confidence for a clean advertisement at the default thresholds:
+/// `base * (1 - 10^0.5 / 5)`.
+fn ble_expected_confidence(base: f64) -> f64 {
+    base * (1.0 - 10f64.powf(0.5) / 5.0)
+}
+
+fn ble_config_with_trusted_uuid() -> BleProviderConfig {
+    BleProviderConfig {
+        trusted_uuids: vec![BLE_UUID.to_vec()],
+        ..BleProviderConfig::default()
+    }
+}
+
+#[test]
+fn ble_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let mut advertisement = ble_advertisement(-50, Some(-40), NOW);
+    advertisement.ibeacon = Some(Ibeacon {
+        uuid: BLE_UUID.to_vec(),
+        major: 1,
+        minor: 2,
+    });
+    let source = MockBleSource::with_ads(vec![advertisement]);
+
+    // Availability / permissions forward through the adapter.
+    assert!(ble_check_availability(Box::new(source.clone())).available);
+    let permissions = ble_request_permissions(Box::new(source.clone()));
+    assert!(permissions.granted);
+    assert!(permissions.missing.is_empty());
+    assert!(!permissions.permanently_denied);
+    let unavailable = MockBleSource {
+        available: false,
+        ..source.clone()
+    };
+    let report = ble_check_availability(Box::new(unavailable));
+    assert!(!report.available);
+    assert_eq!(report.reason.as_deref(), Some("bluetooth disabled"));
+
+    // The default configuration enrolls no trust anchors: fail closed.
+    let evidence = ble_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "ble");
+    assert_eq!(evidence.kind, EvidenceKind::Ble);
+    assert_eq!(evidence.challenge_id, challenge.id);
+    assert_eq!(evidence.nonce, challenge.nonce);
+    assert_eq!(evidence.collected_at, NOW);
+    assert_eq!(evidence.confidence, 0.0);
+    assert!(evidence.anti_spoof.is_none());
+
+    // The provider always asks for its 5 s scan window.
+    assert_eq!(*source.scan_timeouts.lock().unwrap(), vec![5_000]);
+
+    // With the iBeacon UUID enrolled, the passive path accepts at the cap.
+    let evidence = ble_verify_with_config(
+        Box::new(source.clone()),
+        ble_config_with_trusted_uuid(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.provider_id, "ble");
+    assert_eq!(evidence.kind, EvidenceKind::Ble);
+    assert_eq!(evidence.collected_at, NOW);
+    let expected = ble_expected_confidence(0.45);
+    assert!(
+        (evidence.confidence - expected).abs() < 1e-9,
+        "unexpected confidence {} (expected {expected})",
+        evidence.confidence
+    );
+    assert!(evidence.anti_spoof.is_none());
+    // No secret в†’ passive path: GATT is never consulted.
+    assert_eq!(*source.gatt_calls.lock().unwrap(), 0);
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        ble_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn ble_callback_bridge_gatt_challenge_response_can_accept() {
+    let challenge = build_challenge();
+    let secret = b"ble-shared-secret".to_vec();
+    let expected_response = kairotopos_provider_ble::gatt_challenge_response(
+        &secret,
+        challenge.nonce.as_bytes(),
+        &BLE_ADDRESS,
+    );
+    let advertisement = ble_advertisement(-50, Some(-40), NOW);
+    let mut source = MockBleSource::with_ads(vec![advertisement]);
+    source.gatt_response = Some(expected_response);
+
+    let config = BleProviderConfig {
+        trusted_addresses: vec![BLE_ADDRESS.to_vec()],
+        ..BleProviderConfig::default()
+    };
+    let evidence = ble_verify_with_config(
+        Box::new(source.clone()),
+        config.clone(),
+        Some(secret.clone()),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    let expected = ble_expected_confidence(0.9);
+    assert!(
+        (evidence.confidence - expected).abs() < 1e-9,
+        "unexpected confidence {} (expected {expected})",
+        evidence.confidence
+    );
+    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(*source.gatt_calls.lock().unwrap(), 1);
+
+    // A wrong GATT response is a replay/rejection, not an operational error.
+    source.gatt_response = Some(vec![0u8; 32]);
+    let evidence = ble_verify_with_config(
+        Box::new(source.clone()),
+        config.clone(),
+        Some(secret),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // A GATT callback Err is an operational failure and propagates.
+    source.gatt_error = Some("gatt write failed".to_string());
+    assert_provider_error(
+        ble_verify_with_config(
+            Box::new(source),
+            config,
+            Some(b"ble-shared-secret".to_vec()),
+            challenge,
+            Some(NOW),
+        ),
+        "gatt write failed",
+    );
+}
+
+#[test]
+fn ble_callback_bridge_fails_closed_for_rejected_advertisements() {
+    let challenge = build_challenge();
+    let config = ble_config_with_trusted_uuid();
+
+    // Trusted beacon, but stale (older than the 10 s default).
+    let stale = ble_advertisement(-50, Some(-40), NOW - 20_000);
+    let evidence = ble_verify_with_config(
+        Box::new(MockBleSource::with_ads(vec![stale])),
+        config.clone(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // Trusted beacon, but far away: 10^((в€’40 в€’ в€’80)/20) = 100 m > 5 m.
+    let far = ble_advertisement(-80, Some(-40), NOW);
+    let evidence = ble_verify_with_config(
+        Box::new(MockBleSource::with_ads(vec![far])),
+        config.clone(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // Trusted beacon without a transmit-power reading: skipped, not an error.
+    let no_tx_power = ble_advertisement(-50, None, NOW);
+    let evidence = ble_verify_with_config(
+        Box::new(MockBleSource::with_ads(vec![no_tx_power])),
+        config.clone(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // Correct advertisement with no enrolled trust anchor: ignored.
+    let mut ibeacon_ad = ble_advertisement(-50, Some(-40), NOW);
+    ibeacon_ad.ibeacon = Some(Ibeacon {
+        uuid: BLE_UUID.to_vec(),
+        major: 1,
+        minor: 2,
+    });
+    let evidence = ble_verify_with_config(
+        Box::new(MockBleSource::with_ads(vec![ibeacon_ad])),
+        BleProviderConfig::default(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // An operational scan failure propagates as a provider error.
+    let mut failing = MockBleSource::with_ads(Vec::new());
+    failing.scan_error = Some("scan failed".to_string());
+    assert_provider_error(
+        ble_verify(Box::new(failing), challenge, Some(NOW)),
+        "scan failed",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi callback bridge
+// ---------------------------------------------------------------------------
+
+const WIFI_BSSIDS: [[u8; 6]; 3] = [
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x02],
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x03],
+];
+
+#[derive(Clone)]
+struct MockWifiSource {
+    aps: Vec<WifiAp>,
+    range_distance: Option<f64>,
+    scan_error: Option<String>,
+    range_error: Option<String>,
+    available: bool,
+    range_calls: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl MockWifiSource {
+    fn with_aps(aps: Vec<WifiAp>) -> Self {
+        Self {
+            aps,
+            range_distance: None,
+            scan_error: None,
+            range_error: None,
+            available: true,
+            range_calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl WifiSourceCallback for MockWifiSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("wifi disabled".to_string())
+            },
+            requires_permissions: true,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn scan(&self) -> Result<Vec<WifiAp>, FfiError> {
+        match &self.scan_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.aps.clone()),
+        }
+    }
+
+    fn range(&self, bssid: Vec<u8>) -> Result<Option<f64>, FfiError> {
+        self.range_calls.lock().unwrap().push(bssid);
+        match &self.range_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.range_distance),
+        }
+    }
+}
+
+fn wifi_ap(bssid: [u8; 6], rssi_dbm: i32, rtt_distance_m: Option<f64>) -> WifiAp {
+    WifiAp {
+        bssid: bssid.to_vec(),
+        ssid: Some("kiosk-wifi".to_string()),
+        rssi_dbm,
+        frequency_mhz: 5_180,
+        rtt_distance_m,
+        rtt_stddev_m: Some(0.2),
+    }
+}
+
+fn wifi_config() -> WifiProviderConfig {
+    WifiProviderConfig {
+        trusted_bssids: WIFI_BSSIDS.iter().map(|bssid| bssid.to_vec()).collect(),
+        ..WifiProviderConfig::default()
+    }
+}
+
+#[test]
+fn wifi_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+
+    // Three trusted APs at RSSI -40 dBm в†’ 1 m, corroborated by RTT 1 m.
+    let aps = WIFI_BSSIDS
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -40, Some(1.0)))
+        .collect();
+    let source = MockWifiSource::with_aps(aps);
+
+    assert!(wifi_check_availability(Box::new(source.clone())).available);
+    assert!(wifi_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration enrolls no trusted BSSID: fail closed.
+    let evidence = wifi_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "wifi");
+    assert_eq!(evidence.kind, EvidenceKind::Wifi);
+    assert_eq!(evidence.collected_at, NOW);
+    assert_eq!(evidence.confidence, 0.0);
+
+    // RTT-corroborated clean scan в†’ full configured base confidence.
+    let evidence = wifi_verify_with_config(
+        Box::new(source.clone()),
+        wifi_config(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.provider_id, "wifi");
+    assert_eq!(evidence.kind, EvidenceKind::Wifi);
+    assert_eq!(evidence.collected_at, NOW);
+    assert!(
+        (evidence.confidence - 0.85).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    // In-scan RTT is preferred: the active `range` callback is not consulted.
+    assert!(source.range_calls.lock().unwrap().is_empty());
+
+    // RSSI-only observations (no in-scan RTT, active range unresolved) are
+    // capped at 0.45 and every trusted AP is actively ranged.
+    let rssi_only = WIFI_BSSIDS
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -40, None))
+        .collect();
+    let source = MockWifiSource::with_aps(rssi_only);
+    let evidence = wifi_verify_with_config(
+        Box::new(source.clone()),
+        wifi_config(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!(
+        (evidence.confidence - 0.45).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    assert_eq!(source.range_calls.lock().unwrap().len(), 3);
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        wifi_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn wifi_callback_bridge_detects_relay_and_amplifier() {
+    let challenge = build_challenge();
+
+    // RSSI says 1 m, RTT says 40 m в†’ 39 m disagreement > 15 m default.
+    let relayed = WIFI_BSSIDS
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -40, Some(40.0)))
+        .collect();
+    let evidence = wifi_verify_with_config(
+        Box::new(MockWifiSource::with_aps(relayed)),
+        wifi_config(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        evidence_raw(&evidence).get("relay_detected"),
+        Some(&serde_json::Value::Bool(true))
+    );
+
+    // Every observed AP at/above -30 dBm trips the amplifier heuristic.
+    let amplified = WIFI_BSSIDS
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -20, Some(1.0)))
+        .collect();
+    let evidence = wifi_verify_with_config(
+        Box::new(MockWifiSource::with_aps(amplified)),
+        wifi_config(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        evidence_raw(&evidence).get("amplifier_detected"),
+        Some(&serde_json::Value::Bool(true))
+    );
+
+    // Fewer than `min_independent_aps` (default 3) trusted APs: rejected.
+    let too_few = WIFI_BSSIDS[..2]
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -40, Some(1.0)))
+        .collect();
+    let evidence = wifi_verify_with_config(
+        Box::new(MockWifiSource::with_aps(too_few)),
+        wifi_config(),
+        challenge,
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+}
+
+#[test]
+fn wifi_callback_bridge_propagates_operational_errors() {
+    let challenge = build_challenge();
+
+    let mut scan_failing = MockWifiSource::with_aps(Vec::new());
+    scan_failing.scan_error = Some("scan failed".to_string());
+    assert_provider_error(
+        wifi_verify(Box::new(scan_failing), challenge.clone(), Some(NOW)),
+        "scan failed",
+    );
+
+    // Active ranging is only reached when a trusted AP has no in-scan RTT.
+    let aps = WIFI_BSSIDS
+        .iter()
+        .map(|bssid| wifi_ap(*bssid, -40, None))
+        .collect();
+    let mut range_failing = MockWifiSource::with_aps(aps);
+    range_failing.range_error = Some("rtt failed".to_string());
+    assert_provider_error(
+        wifi_verify_with_config(Box::new(range_failing), wifi_config(), challenge, Some(NOW)),
+        "rtt failed",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// UWB callback bridge
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockUwbSource {
+    range: UwbRange,
+    range_error: Option<String>,
+    secure_error: Option<String>,
+    available: bool,
+    range_once_calls: Arc<Mutex<u32>>,
+    secure_session_calls: Arc<Mutex<u32>>,
+}
+
+impl MockUwbSource {
+    fn with_range(range: UwbRange) -> Self {
+        Self {
+            range,
+            range_error: None,
+            secure_error: None,
+            available: true,
+            range_once_calls: Arc::new(Mutex::new(0)),
+            secure_session_calls: Arc::new(Mutex::new(0)),
+        }
+    }
+}
+
+impl UwbSourceCallback for MockUwbSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("uwb disabled".to_string())
+            },
+            requires_permissions: true,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn range_once(&self, _peer_id: String) -> Result<UwbRange, FfiError> {
+        *self.range_once_calls.lock().unwrap() += 1;
+        match &self.range_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.range.clone()),
+        }
+    }
+
+    fn start_secure_session(
+        &self,
+        _peer_id: String,
+        _nonce: Vec<u8>,
+    ) -> Result<UwbRange, FfiError> {
+        *self.secure_session_calls.lock().unwrap() += 1;
+        match &self.secure_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.range.clone()),
+        }
+    }
+}
+
+fn uwb_range() -> UwbRange {
+    UwbRange {
+        peer_id: "tag-1".to_string(),
+        distance_m: 1.0,
+        azimuth_deg: Some(10.0),
+        elevation_deg: Some(0.0),
+        distance_stddev_m: 0.1,
+        session_token: vec![0xAA, 0xBB],
+        measured_at_ms: NOW,
+    }
+}
+
+fn uwb_provisioned_config() -> UwbProviderConfig {
+    UwbProviderConfig {
+        security_mode: UwbSecurityMode::ProvisionedSts,
+        ..UwbProviderConfig::default()
+    }
+}
+
+#[test]
+fn uwb_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let source = MockUwbSource::with_range(uwb_range());
+
+    assert!(uwb_check_availability(Box::new(source.clone())).available);
+    assert!(uwb_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration: secure session required, but the conservative
+    // ApplicationToken mode caps a clean range at 0.45.
+    let evidence = uwb_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "uwb");
+    assert_eq!(evidence.kind, EvidenceKind::Uwb);
+    assert_eq!(evidence.collected_at, NOW);
+    assert!(
+        (evidence.confidence - 0.45).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.distance_bounded, Some(false));
+    assert_eq!(anti_spoof.relay_detected, Some(false));
+    assert_eq!(*source.secure_session_calls.lock().unwrap(), 1);
+    assert_eq!(*source.range_once_calls.lock().unwrap(), 0);
+    let raw = evidence_raw(&evidence);
+    assert_eq!(
+        raw.get("peer_id").and_then(serde_json::Value::as_str),
+        Some("tag-1")
+    );
+
+    // Provisioned STS opt-in: the only mode that may reach full confidence.
+    let evidence = uwb_verify_with_config(
+        Box::new(source.clone()),
+        uwb_provisioned_config(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!(
+        (evidence.confidence - 0.95).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(true)
+    );
+
+    // An explicit peer override that disagrees with the returned range fails
+    // closed as peer confusion.
+    let mut mismatched = MockUwbSource::with_range(uwb_range());
+    mismatched.range.peer_id = "tag-2".to_string();
+    let evidence = uwb_verify_with_config(
+        Box::new(mismatched),
+        UwbProviderConfig::default(),
+        Some("tag-1".to_string()),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "peer_mismatch");
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        uwb_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn uwb_callback_bridge_fails_closed_for_rejected_ranges() {
+    let challenge = build_challenge();
+
+    // Missing secure-session token в†’ replay rejection.
+    let mut tokenless = MockUwbSource::with_range(uwb_range());
+    tokenless.range.session_token = Vec::new();
+    let evidence = uwb_verify(Box::new(tokenless), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "insecure_session");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Stale range (older than the 5 s default).
+    let mut stale = MockUwbSource::with_range(uwb_range());
+    stale.range.measured_at_ms = NOW - 6_000;
+    let evidence = uwb_verify(Box::new(stale), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "stale_range");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Non-finite distance is malformed, not an error.
+    let mut malformed = MockUwbSource::with_range(uwb_range());
+    malformed.range.distance_m = f64::NAN;
+    let evidence = uwb_verify(Box::new(malformed), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "malformed_range");
+
+    // Too far (default max 5 m).
+    let mut far = MockUwbSource::with_range(uwb_range());
+    far.range.distance_m = 6.0;
+    let evidence = uwb_verify(Box::new(far), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "distance_exceeded");
+
+    // Azimuth sector: 10В° is inside [-45В°, 45В°]; 90В° is outside.
+    let sector_config = UwbProviderConfig {
+        allowed_azimuth_deg: Some(UwbAzimuthSector {
+            min_deg: -45.0,
+            max_deg: 45.0,
+        }),
+        ..UwbProviderConfig::default()
+    };
+    let inside = uwb_source_with_azimuth(10.0);
+    let evidence = uwb_verify_with_config(
+        Box::new(inside),
+        sector_config.clone(),
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.45).abs() < 1e-9);
+
+    let outside = uwb_source_with_azimuth(90.0);
+    let evidence = uwb_verify_with_config(
+        Box::new(outside),
+        sector_config,
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "azimuth_outside_sector");
+
+    // Explicitly allowing insecure ranging uses range_once and discounts the
+    // confidence to base * 0.4 = 0.38.
+    let insecure_config = UwbProviderConfig {
+        require_secure_session: false,
+        ..UwbProviderConfig::default()
+    };
+    let mut insecure = MockUwbSource::with_range(uwb_range());
+    insecure.range.session_token = Vec::new();
+    let evidence = uwb_verify_with_config(
+        Box::new(insecure.clone()),
+        insecure_config,
+        None,
+        challenge,
+        Some(NOW),
+    )
+    .unwrap();
+    assert!(
+        (evidence.confidence - 0.38).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    assert_eq!(*insecure.range_once_calls.lock().unwrap(), 1);
+    assert_eq!(*insecure.secure_session_calls.lock().unwrap(), 0);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
+}
+
+/// Mock source whose range reports the given azimuth.
+fn uwb_source_with_azimuth(azimuth_deg: f64) -> MockUwbSource {
+    let mut source = MockUwbSource::with_range(uwb_range());
+    source.range.azimuth_deg = Some(azimuth_deg);
+    source
+}
+
+#[test]
+fn uwb_callback_bridge_propagates_operational_errors() {
+    let challenge = build_challenge();
+
+    let mut secure_failing = MockUwbSource::with_range(uwb_range());
+    secure_failing.secure_error = Some("session failed".to_string());
+    assert_provider_error(
+        uwb_verify(Box::new(secure_failing), challenge.clone(), Some(NOW)),
+        "session failed",
+    );
+
+    let insecure_config = UwbProviderConfig {
+        require_secure_session: false,
+        ..UwbProviderConfig::default()
+    };
+    let mut range_failing = MockUwbSource::with_range(uwb_range());
+    range_failing.range_error = Some("ranging failed".to_string());
+    assert_provider_error(
+        uwb_verify_with_config(
+            Box::new(range_failing),
+            insecure_config,
+            None,
+            challenge,
+            Some(NOW),
+        ),
+        "ranging failed",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// NFC callback bridge
+// ---------------------------------------------------------------------------
+
+const NFC_UID: [u8; 7] = [0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6];
+const NFC_HMAC_KEY: &[u8] = b"nfc-shared-hmac-key";
+
+fn nfc_tag(challenge: &PresenceChallenge, counter: u32) -> NfcTag {
+    let mut payload = b"kairotopos:".to_vec();
+    payload.extend_from_slice(challenge.nonce.as_bytes());
+    NfcTag {
+        uid: NFC_UID.to_vec(),
+        ndef_payload: Some(payload),
+        hmac_message: None,
+        read_counter: Some(counter),
+        read_at_ms: NOW,
+    }
+}
+
+#[derive(Clone)]
+struct MockNfcSource {
+    tag: NfcTag,
+    hmac_response: Option<Vec<u8>>,
+    read_error: Option<String>,
+    hmac_error: Option<String>,
+    available: bool,
+    hmac_calls: Arc<Mutex<u32>>,
+}
+
+impl MockNfcSource {
+    fn with_tag(tag: NfcTag) -> Self {
+        Self {
+            tag,
+            hmac_response: None,
+            read_error: None,
+            hmac_error: None,
+            available: true,
+            hmac_calls: Arc::new(Mutex::new(0)),
+        }
+    }
+}
+
+impl NfcSourceCallback for MockNfcSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("nfc disabled".to_string())
+            },
+            requires_permissions: true,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn read_tag(&self) -> Result<NfcTag, FfiError> {
+        match &self.read_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.tag.clone()),
+        }
+    }
+
+    fn read_challenge_hmac(&self, _uid: Vec<u8>, _challenge: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        *self.hmac_calls.lock().unwrap() += 1;
+        match &self.hmac_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.hmac_response.clone().unwrap_or_default()),
+        }
+    }
+}
+
+fn nfc_config() -> NfcProviderConfig {
+    NfcProviderConfig {
+        trusted_uids: vec![NFC_UID.to_vec()],
+        ..NfcProviderConfig::default()
+    }
+}
+
+#[test]
+fn nfc_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let source = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+
+    assert!(nfc_check_availability(Box::new(source.clone())).available);
+    assert!(nfc_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration enrolls no trusted UID: fail closed.
+    let evidence = nfc_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "nfc");
+    assert_eq!(evidence.kind, EvidenceKind::Nfc);
+    assert_eq!(evidence.collected_at, NOW);
+    assert_rejection(&evidence, "untrusted_uid");
+    assert!(evidence.anti_spoof.is_none());
+
+    // Enrolled UID, fresh read, matching NDEF nonce, counter 1 в†’ accepted.
+    let evidence = nfc_verify_with_config(
+        Box::new(source.clone()),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.provider_id, "nfc");
+    assert_eq!(evidence.kind, EvidenceKind::Nfc);
+    assert_eq!(evidence.collected_at, NOW);
+    assert!(
+        (evidence.confidence - 0.95).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    assert!(evidence.anti_spoof.is_none());
+    let raw = evidence_raw(&evidence);
+    assert_eq!(
+        raw.get("uid_hex").and_then(serde_json::Value::as_str),
+        Some("04a1b2c3d4e5f6")
+    );
+    assert_eq!(raw.get("read_counter"), Some(&serde_json::json!(1_u32)));
+    assert_eq!(
+        raw.get("ndef_nonce_matched"),
+        Some(&serde_json::Value::Bool(true))
+    );
+    assert_eq!(
+        raw.get("hmac_keyed_check"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    // No HMAC key configured: `read_challenge_hmac` is never consulted.
+    assert_eq!(*source.hmac_calls.lock().unwrap(), 0);
+
+    // Persisted watermark: counter 8 > 7 is acceptedвЂ¦
+    let ahead = MockNfcSource::with_tag(nfc_tag(&challenge, 8));
+    let evidence = nfc_verify_with_config(
+        Box::new(ahead),
+        nfc_config(),
+        None,
+        vec![NfcCounterWatermark {
+            uid: NFC_UID.to_vec(),
+            counter: 7,
+        }],
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.95).abs() < 1e-9);
+
+    // вЂ¦while counter 7 is a replay (not strictly greater than the watermark).
+    let replayed = MockNfcSource::with_tag(nfc_tag(&challenge, 7));
+    let evidence = nfc_verify_with_config(
+        Box::new(replayed),
+        nfc_config(),
+        None,
+        vec![NfcCounterWatermark {
+            uid: NFC_UID.to_vec(),
+            counter: 7,
+        }],
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "read_counter_replayed");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Keyed custom-HMAC path: correct response is acceptedвЂ¦
+    let expected_hmac = kairotopos_provider_nfc::challenge_hmac_response(
+        NFC_HMAC_KEY,
+        &NFC_UID,
+        challenge.nonce.as_bytes(),
+    );
+    let mut keyed = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    keyed.hmac_response = Some(expected_hmac);
+    let evidence = nfc_verify_with_config(
+        Box::new(keyed.clone()),
+        nfc_config(),
+        Some(NFC_HMAC_KEY.to_vec()),
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.95).abs() < 1e-9);
+    let raw = evidence_raw(&evidence);
+    assert_eq!(
+        raw.get("hmac_verified"),
+        Some(&serde_json::Value::Bool(true))
+    );
+    assert_eq!(*keyed.hmac_calls.lock().unwrap(), 1);
+
+    // вЂ¦and a wrong response fails closed.
+    keyed.hmac_response = Some(vec![0u8; 32]);
+    let evidence = nfc_verify_with_config(
+        Box::new(keyed),
+        nfc_config(),
+        Some(NFC_HMAC_KEY.to_vec()),
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "hmac_mismatch");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        nfc_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn nfc_callback_bridge_fails_closed_for_rejected_reads() {
+    let challenge = build_challenge();
+
+    // Stale read (older than the 10 s default).
+    let mut stale = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    stale.tag.read_at_ms = NOW - 20_000;
+    let evidence = nfc_verify_with_config(
+        Box::new(stale),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "stale_read");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Missing read counter.
+    let mut no_counter = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    no_counter.tag.read_counter = None;
+    let evidence = nfc_verify_with_config(
+        Box::new(no_counter),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "missing_read_counter");
+
+    // NDEF payload that does not contain the challenge nonce.
+    let mut wrong_nonce = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    wrong_nonce.tag.ndef_payload = Some(b"kairotopos:not-the-challenge-nonce".to_vec());
+    let evidence = nfc_verify_with_config(
+        Box::new(wrong_nonce),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "ndef_nonce_mismatch");
+
+    // Missing NDEF payload.
+    let mut no_payload = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    no_payload.tag.ndef_payload = None;
+    let evidence = nfc_verify_with_config(
+        Box::new(no_payload),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "missing_ndef_payload");
+
+    // Empty UID.
+    let mut empty_uid = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    empty_uid.tag.uid = Vec::new();
+    let evidence = nfc_verify_with_config(
+        Box::new(empty_uid),
+        nfc_config(),
+        None,
+        Vec::new(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "empty_uid");
+
+    // Operational read failure propagates.
+    let mut read_failing = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    read_failing.read_error = Some("tag read failed".to_string());
+    assert_provider_error(
+        nfc_verify_with_config(
+            Box::new(read_failing),
+            nfc_config(),
+            None,
+            Vec::new(),
+            challenge.clone(),
+            Some(NOW),
+        ),
+        "tag read failed",
+    );
+
+    // Operational HMAC-request failure propagates.
+    let mut hmac_failing = MockNfcSource::with_tag(nfc_tag(&challenge, 1));
+    hmac_failing.hmac_error = Some("hmac exchange failed".to_string());
+    assert_provider_error(
+        nfc_verify_with_config(
+            Box::new(hmac_failing),
+            nfc_config(),
+            Some(NFC_HMAC_KEY.to_vec()),
+            Vec::new(),
+            challenge,
+            Some(NOW),
+        ),
+        "hmac exchange failed",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// TEE attestation callback bridge
+// ---------------------------------------------------------------------------
+
+fn attestation_result(challenge: &PresenceChallenge) -> AttestationResult {
+    AttestationResult {
+        platform: AttestPlatform::AppleAppAttest,
+        key_id: "key-1".to_string(),
+        nonce: challenge.nonce.as_bytes().to_vec(),
+        assertion: vec![0x01, 0x02, 0x03],
+        t_ms: NOW,
+    }
+}
+
+#[derive(Clone)]
+struct MockTeeAttestSource {
+    result: AttestationResult,
+    error: Option<String>,
+    available: bool,
+}
+
+impl MockTeeAttestSource {
+    fn with_result(result: AttestationResult) -> Self {
+        Self {
+            result,
+            error: None,
+            available: true,
+        }
+    }
+}
+
+impl TeeAttestSourceCallback for MockTeeAttestSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("attestation unavailable".to_string())
+            },
+            requires_permissions: false,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn attest(&self, _nonce: Vec<u8>) -> Result<AttestationResult, FfiError> {
+        match &self.error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.result.clone()),
+        }
+    }
+}
+
+#[test]
+fn tee_attest_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let source = MockTeeAttestSource::with_result(attestation_result(&challenge));
+
+    assert!(tee_attest_check_availability(Box::new(source.clone())).available);
+    assert!(tee_attest_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration: accepted attestation at base_confidence 0.0.
+    let evidence =
+        tee_attest_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "tee-attest");
+    assert_eq!(evidence.kind, EvidenceKind::TeeAttest);
+    assert_eq!(evidence.challenge_id, challenge.id);
+    assert_eq!(evidence.nonce, challenge.nonce);
+    assert_eq!(evidence.collected_at, NOW);
+    assert_eq!(evidence.confidence, 0.0);
+    let raw = evidence_raw(&evidence);
+    assert_eq!(
+        raw.get("platform").and_then(serde_json::Value::as_str),
+        Some("apple_app_attest")
+    );
+    assert_eq!(
+        raw.get("key_id").and_then(serde_json::Value::as_str),
+        Some("key-1")
+    );
+    // base64url (no padding) of [0x01, 0x02, 0x03].
+    assert_eq!(
+        raw.get("assertion").and_then(serde_json::Value::as_str),
+        Some("AQID")
+    );
+    assert_eq!(raw.get("t_ms"), Some(&serde_json::json!(NOW)));
+    assert_eq!(raw.get("age_ms"), Some(&serde_json::json!(0)));
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().attestation_verified,
+        Some(false)
+    );
+
+    // Explicit base_confidence up to the 0.49 ceiling is accepted.
+    let config = TeeAttestProviderConfig {
+        base_confidence: 0.49,
+        ..TeeAttestProviderConfig::default()
+    };
+    let evidence = tee_attest_verify_with_config(
+        Box::new(source.clone()),
+        config.clone(),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.49).abs() < 1e-9);
+
+    // A base_confidence above the ceiling is clamped to 0.49 by the provider.
+    let over_ceiling = TeeAttestProviderConfig {
+        base_confidence: 0.9,
+        ..TeeAttestProviderConfig::default()
+    };
+    let evidence = tee_attest_verify_with_config(
+        Box::new(source.clone()),
+        over_ceiling,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.49).abs() < 1e-9);
+
+    // A platform outside the allowlist is rejected.
+    let apple_only = TeeAttestProviderConfig {
+        allowed_platforms: vec![AttestPlatform::GooglePlayIntegrity],
+        ..TeeAttestProviderConfig::default()
+    };
+    let evidence = tee_attest_verify_with_config(
+        Box::new(source.clone()),
+        apple_only,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_rejection(&evidence, "platform_not_allowed");
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        tee_attest_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn tee_attest_callback_bridge_fails_closed_for_rejected_attestations() {
+    let challenge = build_challenge();
+
+    // Attestation over a different nonce.
+    let mut wrong_nonce = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    wrong_nonce.result.nonce = b"a-different-nonce-value".to_vec();
+    let evidence = tee_attest_verify(Box::new(wrong_nonce), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "nonce_mismatch");
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.replay_detected, Some(true));
+    assert_eq!(anti_spoof.timestamp_delta_ms, Some(0));
+
+    // Stale attestation (older than the 30 s default).
+    let mut stale = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    stale.result.t_ms = NOW - 40_000;
+    let evidence = tee_attest_verify(Box::new(stale), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "stale_attestation");
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.replay_detected, Some(true));
+    assert_eq!(anti_spoof.timestamp_delta_ms, Some(40_000));
+
+    // Future attestation beyond the allowed clock skew.
+    let mut future = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    future.result.t_ms = NOW + 10_000;
+    let evidence = tee_attest_verify(Box::new(future), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "future_attestation");
+
+    // Blank key id.
+    let mut blank_key = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    blank_key.result.key_id = "   ".to_string();
+    let evidence = tee_attest_verify(Box::new(blank_key), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "empty_key_id");
+
+    // Empty assertion.
+    let mut empty_assertion = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    empty_assertion.result.assertion = Vec::new();
+    let evidence =
+        tee_attest_verify(Box::new(empty_assertion), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "empty_assertion");
+
+    // Oversized assertion (over 64 KiB).
+    let mut huge_assertion = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    huge_assertion.result.assertion = vec![0u8; 64 * 1024 + 1];
+    let evidence =
+        tee_attest_verify(Box::new(huge_assertion), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "assertion_too_large");
+
+    // Operational attestation failure propagates.
+    let mut failing = MockTeeAttestSource::with_result(attestation_result(&challenge));
+    failing.error = Some("attestation service unavailable".to_string());
+    assert_provider_error(
+        tee_attest_verify(Box::new(failing), challenge, Some(NOW)),
+        "attestation service unavailable",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Ultrasonic callback bridge
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockUltrasonicSource {
+    capture: AudioFrames,
+    capture_error: Option<String>,
+    play_error: Option<String>,
+    available: bool,
+    capture_durations: Arc<Mutex<Vec<u64>>>,
+    play_calls: Arc<Mutex<Vec<(u32, usize)>>>,
+}
+
+impl MockUltrasonicSource {
+    fn with_capture(capture: AudioFrames) -> Self {
+        Self {
+            capture,
+            capture_error: None,
+            play_error: None,
+            available: true,
+            capture_durations: Arc::new(Mutex::new(Vec::new())),
+            play_calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl UltrasonicSourceCallback for MockUltrasonicSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("microphone unavailable".to_string())
+            },
+            requires_permissions: true,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn play(&self, samples: Vec<i16>, sample_rate_hz: u32) -> Result<(), FfiError> {
+        self.play_calls
+            .lock()
+            .unwrap()
+            .push((sample_rate_hz, samples.len()));
+        match &self.play_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn capture(&self, duration_ms: u64) -> Result<AudioFrames, FfiError> {
+        self.capture_durations.lock().unwrap().push(duration_ms);
+        match &self.capture_error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.capture.clone()),
+        }
+    }
+}
+
+/// Encode `nonce` with the provider's default codec and wrap it in a capture
+/// stamped `captured_at_ms`.
+fn ultrasonic_capture(nonce: &str, captured_at_ms: u64) -> AudioFrames {
+    let samples = kairotopos_provider_ultrasonic::encode_nonce(
+        nonce,
+        &kairotopos_provider_ultrasonic::UltrasonicProviderConfig::default(),
+    )
+    .expect("nonce should fit the default frame");
+    AudioFrames {
+        samples,
+        sample_rate_hz: kairotopos_provider_ultrasonic::DEFAULT_SAMPLE_RATE_HZ,
+        captured_at_ms,
+    }
+}
+
+#[test]
+fn ultrasonic_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let capture = ultrasonic_capture(&challenge.nonce, NOW);
+    let sample_count = capture.samples.len();
+    let source = MockUltrasonicSource::with_capture(capture);
+
+    assert!(ultrasonic_check_availability(Box::new(source.clone())).available);
+    assert!(ultrasonic_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration: a capture carrying the challenge nonce is accepted.
+    let evidence =
+        ultrasonic_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "ultrasonic");
+    assert_eq!(evidence.kind, EvidenceKind::Ultrasonic);
+    assert_eq!(evidence.collected_at, NOW);
+    assert!(
+        (evidence.confidence - 0.45).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.replay_detected, Some(false));
+    let raw = evidence_raw(&evidence);
+    assert_eq!(
+        raw.get("tone_frequency_hz"),
+        Some(&serde_json::json!(20_000))
+    );
+    assert_eq!(
+        raw.get("sample_count"),
+        Some(&serde_json::json!(sample_count))
+    );
+    // The provider captured with its default 2 s window and never played.
+    assert_eq!(*source.capture_durations.lock().unwrap(), vec![2_000]);
+    assert!(source.play_calls.lock().unwrap().is_empty());
+
+    // Explicit base_confidence is honoured.
+    let config = UltrasonicProviderConfig {
+        base_confidence: 0.3,
+        ..UltrasonicProviderConfig::default()
+    };
+    let evidence = ultrasonic_verify_with_config(
+        Box::new(source.clone()),
+        config,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.3).abs() < 1e-9);
+
+    // Emitting side: `ultrasonic_play_nonce` encodes and plays, never captures.
+    let player = MockUltrasonicSource::with_capture(ultrasonic_capture("unused", NOW));
+    ultrasonic_play_nonce(Box::new(player.clone()), challenge.nonce.clone()).unwrap();
+    let play_calls = player.play_calls.lock().unwrap().clone();
+    assert_eq!(play_calls, vec![(48_000, sample_count)]);
+    assert!(player.capture_durations.lock().unwrap().is_empty());
+
+    // A nonce that cannot be framed is reported as an error, not a panic.
+    let player = MockUltrasonicSource::with_capture(ultrasonic_capture("unused", NOW));
+    assert!(matches!(
+        ultrasonic_play_nonce(Box::new(player), String::new()),
+        Err(FfiError::Provider(_))
+    ));
+
+    // Operational speaker failure propagates.
+    let mut player = MockUltrasonicSource::with_capture(ultrasonic_capture("unused", NOW));
+    player.play_error = Some("speaker unavailable".to_string());
+    match ultrasonic_play_nonce(Box::new(player), challenge.nonce.clone()) {
+        Err(FfiError::Provider(message)) => {
+            assert!(message.contains("speaker unavailable"), "{message}")
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+
+    // An expired challenge is rejected before the callback is consulted.
+    assert!(matches!(
+        ultrasonic_verify(
+            Box::new(source),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+}
+
+#[test]
+fn ultrasonic_callback_bridge_fails_closed_for_rejected_captures() {
+    let challenge = build_challenge();
+
+    // A capture carrying a different nonce is a replay mismatch.
+    let wrong_nonce =
+        MockUltrasonicSource::with_capture(ultrasonic_capture("different-nonce-123456", NOW));
+    let evidence = ultrasonic_verify(Box::new(wrong_nonce), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "nonce_mismatch");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Stale capture (older than the 5 s default).
+    let mut stale = MockUltrasonicSource::with_capture(ultrasonic_capture(&challenge.nonce, NOW));
+    stale.capture.captured_at_ms = NOW - 6_000;
+    let evidence = ultrasonic_verify(Box::new(stale), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "stale_capture");
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().replay_detected,
+        Some(true)
+    );
+
+    // Capture timestamped implausibly far in the future.
+    let mut future = MockUltrasonicSource::with_capture(ultrasonic_capture(&challenge.nonce, NOW));
+    future.capture.captured_at_ms = NOW + 10_000;
+    let evidence = ultrasonic_verify(Box::new(future), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "capture_from_future");
+
+    // Empty audio block is structurally invalid.
+    let mut empty = MockUltrasonicSource::with_capture(ultrasonic_capture(&challenge.nonce, NOW));
+    empty.capture.samples = Vec::new();
+    let evidence = ultrasonic_verify(Box::new(empty), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "invalid_audio");
+    assert!(evidence.anti_spoof.is_none());
+
+    // Silent audio of the right shape: no signal detected.
+    let mut silent = MockUltrasonicSource::with_capture(ultrasonic_capture(&challenge.nonce, NOW));
+    silent.capture.samples = vec![0i16; 96_000];
+    let evidence = ultrasonic_verify(Box::new(silent), challenge.clone(), Some(NOW)).unwrap();
+    assert_rejection(&evidence, "signal_not_detected");
+
+    // Operational capture failure propagates.
+    let mut capture_failing =
+        MockUltrasonicSource::with_capture(ultrasonic_capture(&challenge.nonce, NOW));
+    capture_failing.capture_error = Some("microphone unavailable".to_string());
+    assert_provider_error(
+        ultrasonic_verify(Box::new(capture_failing), challenge, Some(NOW)),
+        "microphone unavailable",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Biometric callback bridge
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockBiometricSource {
+    result: BiometricResult,
+    error: Option<String>,
+    available: bool,
+    reasons: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockBiometricSource {
+    fn with_result(result: BiometricResult) -> Self {
+        Self {
+            result,
+            error: None,
+            available: true,
+            reasons: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl BiometricSourceCallback for MockBiometricSource {
+    fn check_availability(&self) -> AvailabilityReport {
+        AvailabilityReport {
+            available: self.available,
+            reason: if self.available {
+                None
+            } else {
+                Some("biometric scanner unavailable".to_string())
+            },
+            requires_permissions: false,
+        }
+    }
+
+    fn request_permissions(&self) -> PermissionReport {
+        PermissionReport {
+            granted: true,
+            missing: Vec::new(),
+            permanently_denied: false,
+        }
+    }
+
+    fn authenticate(&self, reason: String) -> Result<BiometricResult, FfiError> {
+        self.reasons.lock().unwrap().push(reason);
+        match &self.error {
+            Some(message) => Err(FfiError::Provider(message.clone())),
+            None => Ok(self.result.clone()),
+        }
+    }
+}
+
+fn biometric_success(modality: BiometricModality, t_ms: u64) -> BiometricResult {
+    BiometricResult {
+        success: true,
+        modality,
+        t_ms,
+    }
+}
+
+#[test]
+fn biometric_callback_bridge_runs_the_provider_over_a_native_source() {
+    let challenge = build_challenge();
+    let source =
+        MockBiometricSource::with_result(biometric_success(BiometricModality::FaceId, NOW));
+
+    assert!(biometric_check_availability(Box::new(source.clone())).available);
+    assert!(biometric_request_permissions(Box::new(source.clone())).granted);
+
+    // Default configuration: explicit success at the 0.45 ownership ceiling.
+    let evidence =
+        biometric_verify(Box::new(source.clone()), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.provider_id, "biometric");
+    assert_eq!(evidence.kind, EvidenceKind::Biometric);
+    assert_eq!(evidence.challenge_id, challenge.id);
+    assert_eq!(evidence.nonce, challenge.nonce);
+    assert_eq!(evidence.collected_at, NOW);
+    assert!(
+        (evidence.confidence - 0.45).abs() < 1e-9,
+        "unexpected confidence {}",
+        evidence.confidence
+    );
+    assert!(evidence.anti_spoof.is_none());
+    assert_eq!(
+        *source.reasons.lock().unwrap(),
+        vec![kairotopos_provider_biometric::DEFAULT_AUTHENTICATION_REASON.to_string()]
+    );
+
+    // Explicit config + custom prompt reason and ownership factor.
+    let config = BiometricProviderConfig {
+        allowed_modalities: vec![BiometricModality::FaceId],
+        base_confidence: 0.6,
+        ..BiometricProviderConfig::default()
+    };
+    let evidence = biometric_verify_with_config(
+        Box::new(source.clone()),
+        config,
+        Some("Confirm kiosk check-in".to_string()),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert!((evidence.confidence - 0.6).abs() < 1e-9);
+    assert_eq!(
+        *source.reasons.lock().unwrap(),
+        vec![
+            kairotopos_provider_biometric::DEFAULT_AUTHENTICATION_REASON.to_string(),
+            "Confirm kiosk check-in".to_string()
+        ]
+    );
+
+    // A disallowed modality is rejected by the provider.
+    let touch_only = BiometricProviderConfig {
+        allowed_modalities: vec![BiometricModality::TouchId],
+        ..BiometricProviderConfig::default()
+    };
+    let evidence = biometric_verify_with_config(
+        Box::new(source.clone()),
+        touch_only,
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert!(evidence.anti_spoof.is_none());
+
+    // An empty allowlist fails closed rather than widening to the defaults.
+    let empty_allowlist = BiometricProviderConfig {
+        allowed_modalities: Vec::new(),
+        ..BiometricProviderConfig::default()
+    };
+    let evidence = biometric_verify_with_config(
+        Box::new(source.clone()),
+        empty_allowlist,
+        None,
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+
+    // An expired challenge is rejected before the callback is consulted.
+    let calls_before = source.reasons.lock().unwrap().len();
+    assert!(matches!(
+        biometric_verify(
+            Box::new(source.clone()),
+            challenge,
+            Some(NOW + CHALLENGE_TTL_MS + 1)
+        ),
+        Err(FfiError::InvalidChallenge(_))
+    ));
+    assert_eq!(source.reasons.lock().unwrap().len(), calls_before);
+}
+
+#[test]
+fn biometric_callback_bridge_fails_closed_for_rejected_verdicts() {
+    let challenge = build_challenge();
+
+    // Failed or cancelled prompt: explicit success == false.
+    let failed = BiometricResult {
+        success: false,
+        modality: BiometricModality::FaceId,
+        t_ms: NOW,
+    };
+    let evidence = biometric_verify(
+        Box::new(MockBiometricSource::with_result(failed)),
+        challenge.clone(),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    assert!(evidence.anti_spoof.is_none());
+
+    // Stale verdict (older than the 30 s default).
+    let stale = MockBiometricSource::with_result(biometric_success(
+        BiometricModality::TouchId,
+        NOW - 40_000,
+    ));
+    let evidence = biometric_verify(Box::new(stale), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.replay_detected, Some(true));
+    assert_eq!(anti_spoof.timestamp_delta_ms, Some(40_000));
+
+    // Future verdict (provider clock is pinned to NOW).
+    let future = MockBiometricSource::with_result(biometric_success(
+        BiometricModality::AndroidBiometric,
+        NOW + 1_000,
+    ));
+    let evidence = biometric_verify(Box::new(future), challenge.clone(), Some(NOW)).unwrap();
+    assert_eq!(evidence.confidence, 0.0);
+    let anti_spoof = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(anti_spoof.timestamp_delta_ms, Some(-1_000));
+    assert_eq!(anti_spoof.replay_detected, None);
+
+    // Operational prompt failure propagates.
+    let mut failing =
+        MockBiometricSource::with_result(biometric_success(BiometricModality::FaceId, NOW));
+    failing.error = Some("biometric prompt unavailable".to_string());
+    assert_provider_error(
+        biometric_verify(Box::new(failing), challenge, Some(NOW)),
+        "biometric prompt unavailable",
     );
 }

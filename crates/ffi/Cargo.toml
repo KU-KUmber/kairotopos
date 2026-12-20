@@ -13,7 +13,14 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
 kairotopos-core.workspace = true
+kairotopos-provider-biometric = { path = "../provider-biometric" }
+kairotopos-provider-ble = { path = "../provider-ble" }
 kairotopos-provider-gnss = { path = "../provider-gnss" }
+kairotopos-provider-nfc = { path = "../provider-nfc" }
+kairotopos-provider-tee-attest = { path = "../provider-tee-attest" }
+kairotopos-provider-ultrasonic = { path = "../provider-ultrasonic" }
+kairotopos-provider-uwb = { path = "../provider-uwb" }
+kairotopos-provider-wifi = { path = "../provider-wifi" }
 kairotopos-totp.workspace = true
 uniffi.workspace = true
 thiserror.workspace = true

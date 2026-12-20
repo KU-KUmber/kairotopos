@@ -6,7 +6,7 @@
 //! This crate is a **binding layer only**: it maps the `kairotopos-core` domain
 //! to FFI-safe records/enums, validates untrusted input at the boundary, calls
 //! into the core (`ChallengeBuilder` / `validate_challenge`, `PolicyEngine`,
-//! `Ed25519Signer` / `Ed25519Verifier`, `GnssPresenceProvider`), and maps the
+//! `Ed25519Signer` / `Ed25519Verifier`, the provider crates), and maps the
 //! results back. It contains no verification logic of its own and performs no
 //! file or network I/O.
 //!
@@ -22,7 +22,8 @@
 //! | [`PresencePayload`], [`SignedPresencePayload`] | `types::*` |
 //! | [`Policy`] | `policy::Policy` (rule tree as JSON in `rule_json`) |
 //! | [`SigningKeypair`] | new Ed25519 key material (helper for signing) |
-//! | [`GnssFix`], [`AvailabilityReport`], [`PermissionReport`] | `provider-gnss` / `core::provider` mirrors for the callback bridge |
+//! | [`AvailabilityReport`], [`PermissionReport`] | `core::provider` mirrors shared by all callback bridges |
+//! | [`GnssFix`], [`BleAdvertisement`], [`WifiAp`], [`UwbRange`], [`NfcTag`], [`AttestationResult`], [`AudioFrames`], [`BiometricResult`] | provider reading-type mirrors for the callback bridges |
 //!
 //! Each mirror has `to_core()` / `from_core()` conversions. Untrusted input is
 //! validated: non-finite numbers, out-of-range coordinates, out-of-range
@@ -48,8 +49,14 @@
 //!   public key (signature check only; see the function docs).
 //! * [`generate_signing_keypair`] — fresh Ed25519 keypair from the OS CSPRNG.
 //! * [`policy_from_json`] / [`policy_to_json`] — whole-policy JSON documents.
-//! * [`gnss_verify`], [`gnss_check_availability`], [`gnss_request_permissions`]
-//!   — the GNSS callback bridge (see below).
+//! * **Callback bridges** — one per sensor/ownership provider, each with
+//!   `*_check_availability`, `*_request_permissions` and `*_verify`, plus a
+//!   `*_verify_with_config` variant that exposes the provider configuration:
+//!   [`gnss_verify`], [`ble_verify`], [`wifi_verify`], [`uwb_verify`],
+//!   [`nfc_verify`], [`tee_attest_verify`], [`ultrasonic_verify`],
+//!   [`biometric_verify`] (see below).
+//! * [`ultrasonic_play_nonce`] / [`ultrasonic_play_nonce_with_config`] — the
+//!   emitting side of the ultrasonic flow (encode + play a challenge nonce).
 //!
 //! ### End-to-end sketch
 //!
@@ -85,17 +92,34 @@
 //! }
 //! ```
 //!
-//! ## GNSS `*Source` callback bridge
+//! ## `*Source` callback bridges
 //!
-//! uniffi cannot export Rust traits, so [`GnssSourceCallback`] is a
-//! `#[uniffi::export(callback_interface)]` mirror of
-//! `kairotopos_provider_gnss::GnssSource`. Swift/Kotlin implement it over the
-//! platform location APIs; [`CallbackGnssSource`] adapts it to the real
-//! `GnssSource` trait, and [`gnss_verify`] runs the unmodified
-//! `GnssPresenceProvider` over it. This is the template for future
-//! `BleSource` / `WifiSource` / … callbacks: declare a callback interface with
-//! FFI-safe reading mirrors, wrap it in an adapter that implements the
-//! provider's `*Source` trait, and export a thin verify function.
+//! uniffi cannot export Rust traits, so each provider's `*Source` trait has a
+//! `#[uniffi::export(callback_interface)]` callback mirror with FFI-safe
+//! reading mirrors, a `Callback*Source` adapter implementing the real `*Source`
+//! trait, and exported functions that run the unmodified provider over it:
+//!
+//! | Provider | Callback trait | Adapter | Exports |
+//! | --- | --- | --- | --- |
+//! | GNSS | [`GnssSourceCallback`] | [`CallbackGnssSource`] | [`gnss_check_availability`], [`gnss_request_permissions`], [`gnss_verify`] |
+//! | BLE | [`BleSourceCallback`] | [`CallbackBleSource`] | [`ble_check_availability`], [`ble_request_permissions`], [`ble_verify`], [`ble_verify_with_config`] |
+//! | Wi-Fi | [`WifiSourceCallback`] | [`CallbackWifiSource`] | [`wifi_check_availability`], [`wifi_request_permissions`], [`wifi_verify`], [`wifi_verify_with_config`] |
+//! | UWB | [`UwbSourceCallback`] | [`CallbackUwbSource`] | [`uwb_check_availability`], [`uwb_request_permissions`], [`uwb_verify`], [`uwb_verify_with_config`] |
+//! | NFC | [`NfcSourceCallback`] | [`CallbackNfcSource`] | [`nfc_check_availability`], [`nfc_request_permissions`], [`nfc_verify`], [`nfc_verify_with_config`] |
+//! | TEE attest | [`TeeAttestSourceCallback`] | [`CallbackTeeAttestSource`] | [`tee_attest_check_availability`], [`tee_attest_request_permissions`], [`tee_attest_verify`], [`tee_attest_verify_with_config`] |
+//! | Ultrasonic | [`UltrasonicSourceCallback`] | [`CallbackUltrasonicSource`] | [`ultrasonic_check_availability`], [`ultrasonic_request_permissions`], [`ultrasonic_verify`], [`ultrasonic_verify_with_config`], [`ultrasonic_play_nonce`], [`ultrasonic_play_nonce_with_config`] |
+//! | Biometric | [`BiometricSourceCallback`] | [`CallbackBiometricSource`] | [`biometric_check_availability`], [`biometric_request_permissions`], [`biometric_verify`], [`biometric_verify_with_config`] |
+//!
+//! Every `*_verify(callback, challenge, now_ms)` validates the challenge at
+//! `now_ms` (system clock when `None`), runs the provider with its default
+//! configuration and its clock pinned to that value, and returns FFI evidence.
+//! `Err` means an operational failure (invalid challenge, clock error, or a
+//! callback `Err`); a rejected claim is `Ok(PresenceEvidence)` with
+//! `confidence == 0.0`. Reading values flow through losslessly, so the
+//! provider — not the adapter — applies its fail-closed checks. The
+//! `*_verify_with_config` variants additionally accept the provider's
+//! configuration mirror (trust anchors are empty by default, so BLE / Wi-Fi /
+//! NFC / TEE-attest default-config verification can only be zero-confidence).
 //!
 //! ## Legacy scaffold exports (kept for compatibility)
 //!
@@ -111,7 +135,7 @@
 //! ## Generating native bindings
 //!
 //! ```text
-//! cargo install uniffi_bindgen
+//! cargo install uniffi --version 0.33.0 --features cli   # provides uniffi-bindgen
 //! cargo build -p kairotopos-ffi --release
 //! uniffi-bindgen generate --library target/release/libkairotopos_ffi.dylib \
 //!     --language kotlin --out-dir bindings/kotlin
@@ -124,10 +148,18 @@
 uniffi::setup_scaffolding!();
 
 mod api;
+mod biometric;
+mod ble;
+mod bridge;
 mod error;
 mod gnss;
 mod mirror;
+mod nfc;
 pub mod policy;
+mod tee_attest;
+mod ultrasonic;
+mod uwb;
+mod wifi;
 
 #[cfg(test)]
 mod tests;
@@ -136,17 +168,51 @@ pub use api::{
     create_challenge, create_payload, evaluate_policy, generate_signing_keypair, policy_from_json,
     policy_to_json, sign_payload, validate_challenge, verify_signed_payload,
 };
+pub use biometric::{
+    biometric_check_availability, biometric_request_permissions, biometric_verify,
+    biometric_verify_with_config, BiometricModality, BiometricProviderConfig, BiometricResult,
+    BiometricSourceCallback, CallbackBiometricSource,
+};
+pub use ble::{
+    ble_check_availability, ble_request_permissions, ble_verify, ble_verify_with_config,
+    BleAdvertisement, BleProviderConfig, BleSourceCallback, CallbackBleSource, EddystoneUid,
+    Ibeacon,
+};
+pub use bridge::{AvailabilityReport, PermissionReport};
 pub use error::FfiError;
 pub use gnss::{
-    gnss_check_availability, gnss_request_permissions, gnss_verify, AvailabilityReport,
-    CallbackGnssSource, GnssFix, GnssSourceCallback, PermissionReport,
+    gnss_check_availability, gnss_request_permissions, gnss_verify, CallbackGnssSource, GnssFix,
+    GnssSourceCallback,
 };
 pub use mirror::{
     AntiSpoofSignals, Contribution, EvaluationResult, EvidenceKind, GeoHint, GeoPoint,
     PresenceChallenge, PresenceDecision, PresenceEvidence, PresencePayload, SignedPresencePayload,
     SigningKeypair,
 };
+pub use nfc::{
+    nfc_check_availability, nfc_request_permissions, nfc_verify, nfc_verify_with_config,
+    CallbackNfcSource, NfcCounterWatermark, NfcProviderConfig, NfcSourceCallback, NfcTag,
+};
 pub use policy::Policy;
+pub use tee_attest::{
+    tee_attest_check_availability, tee_attest_request_permissions, tee_attest_verify,
+    tee_attest_verify_with_config, AttestPlatform, AttestationResult, CallbackTeeAttestSource,
+    TeeAttestProviderConfig, TeeAttestSourceCallback,
+};
+pub use ultrasonic::{
+    ultrasonic_check_availability, ultrasonic_play_nonce, ultrasonic_play_nonce_with_config,
+    ultrasonic_request_permissions, ultrasonic_verify, ultrasonic_verify_with_config, AudioFrames,
+    CallbackUltrasonicSource, UltrasonicProviderConfig, UltrasonicSourceCallback,
+};
+pub use uwb::{
+    uwb_check_availability, uwb_request_permissions, uwb_verify, uwb_verify_with_config,
+    CallbackUwbSource, UwbAzimuthSector, UwbProviderConfig, UwbRange, UwbSecurityMode,
+    UwbSourceCallback,
+};
+pub use wifi::{
+    wifi_check_availability, wifi_request_permissions, wifi_verify, wifi_verify_with_config,
+    CallbackWifiSource, WifiAp, WifiProviderConfig, WifiSourceCallback,
+};
 
 use kairotopos_core::challenge::ChallengeBuilder;
 use kairotopos_totp::{base32_decode, generate_totp, verify_totp, TotpAlgorithm};

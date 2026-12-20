@@ -46,7 +46,7 @@ hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
-uniffi = "0.28"
+uniffi = "0.33"
 
 kairotopos-core = { path = "crates/core" }
 kairotopos-geo = { path = "crates/geo" }

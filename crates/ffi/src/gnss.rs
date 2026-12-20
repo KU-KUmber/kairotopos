@@ -37,87 +37,8 @@ use kairotopos_core::provider::{
 };
 use kairotopos_provider_gnss::{GnssFix as CoreGnssFix, GnssPresenceProvider, GnssSource};
 
+use crate::bridge::{prepare_challenge, provider_error, AvailabilityReport, PermissionReport};
 use crate::{FfiError, PresenceChallenge, PresenceEvidence};
-
-/// FFI mirror of `kairotopos_core::provider::AvailabilityReport`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AvailabilityReport {
-    pub available: bool,
-    pub reason: Option<String>,
-    pub requires_permissions: bool,
-}
-
-impl AvailabilityReport {
-    /// Convert to the core availability report (lossless).
-    pub fn to_core(&self) -> CoreAvailabilityReport {
-        CoreAvailabilityReport {
-            available: self.available,
-            reason: self.reason.clone(),
-            requires_permissions: self.requires_permissions,
-        }
-    }
-
-    /// Build an FFI availability report from the core type (lossless).
-    pub fn from_core(report: &CoreAvailabilityReport) -> Self {
-        Self {
-            available: report.available,
-            reason: report.reason.clone(),
-            requires_permissions: report.requires_permissions,
-        }
-    }
-}
-
-impl From<AvailabilityReport> for CoreAvailabilityReport {
-    fn from(report: AvailabilityReport) -> Self {
-        report.to_core()
-    }
-}
-
-impl From<&CoreAvailabilityReport> for AvailabilityReport {
-    fn from(report: &CoreAvailabilityReport) -> Self {
-        Self::from_core(report)
-    }
-}
-
-/// FFI mirror of `kairotopos_core::provider::PermissionReport`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PermissionReport {
-    pub granted: bool,
-    pub missing: Vec<String>,
-    pub permanently_denied: bool,
-}
-
-impl PermissionReport {
-    /// Convert to the core permission report (lossless).
-    pub fn to_core(&self) -> CorePermissionReport {
-        CorePermissionReport {
-            granted: self.granted,
-            missing: self.missing.clone(),
-            permanently_denied: self.permanently_denied,
-        }
-    }
-
-    /// Build an FFI permission report from the core type (lossless).
-    pub fn from_core(report: &CorePermissionReport) -> Self {
-        Self {
-            granted: report.granted,
-            missing: report.missing.clone(),
-            permanently_denied: report.permanently_denied,
-        }
-    }
-}
-
-impl From<PermissionReport> for CorePermissionReport {
-    fn from(report: PermissionReport) -> Self {
-        report.to_core()
-    }
-}
-
-impl From<&CorePermissionReport> for PermissionReport {
-    fn from(report: &CorePermissionReport) -> Self {
-        Self::from_core(report)
-    }
-}
 
 /// FFI mirror of `kairotopos_provider_gnss::GnssFix`.
 ///
@@ -219,10 +140,6 @@ impl CallbackGnssSource {
     }
 }
 
-fn provider_error(error: FfiError) -> kairotopos_core::Error {
-    kairotopos_core::Error::Provider("gnss".to_string(), error.to_string())
-}
-
 impl GnssSource for CallbackGnssSource {
     fn check_availability(&self) -> CoreAvailabilityReport {
         self.callback.check_availability().to_core()
@@ -233,7 +150,10 @@ impl GnssSource for CallbackGnssSource {
     }
 
     fn current_fix(&self) -> kairotopos_core::Result<CoreGnssFix> {
-        let fix = self.callback.current_fix().map_err(provider_error)?;
+        let fix = self
+            .callback
+            .current_fix()
+            .map_err(|error| provider_error("gnss", error))?;
         Ok(fix.to_core())
     }
 
@@ -278,12 +198,7 @@ pub fn gnss_verify(
     challenge: PresenceChallenge,
     now_ms: Option<u64>,
 ) -> Result<PresenceEvidence, FfiError> {
-    let core_challenge = challenge.to_core()?;
-    let now = match now_ms {
-        Some(now_ms) => now_ms,
-        None => kairotopos_core::challenge::system_time_ms()?,
-    };
-    kairotopos_core::validate_challenge(&core_challenge, now)?;
+    let (core_challenge, now) = prepare_challenge(&challenge, now_ms)?;
     let source: Arc<dyn GnssSource> = Arc::new(CallbackGnssSource::new(callback));
     let provider = GnssPresenceProvider::new(source).with_now_ms(now);
     let evidence = provider.verify(&core_challenge)?;
