@@ -1,34 +1,27 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20 (day 2). Everything is pushed to `main` at `5701c0f`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main` at `50c6604`.
 
-## State — 605 tests green
+## State — 617 tests green
 
 - Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (605 passed) · `cargo build --workspace --release` ✓.
-- 18 providers + FFI (uniffi 0.33) + stateful server verifier + attestation crate.
-- CI on GitHub Actions (fmt, clippy, test, release build).
+  `cargo test --workspace` ✓ (617 passed) · `cargo build --workspace --release` ✓.
+- CI green on GitHub Actions.
 
-## Done — research P0 (all)
+## Done — research P0 (all) + P1
 
-P0-1 server stateful verifier · P0-2 kairotopos-attestation · P0-3 JCS v2 · P0-4 confidence ·
-P0-5 UWB security mode · P0-6 NFC NTAG 424 DNA SDM · P0-7 docs sync · P0-8 SECURITY-MODEL.
+- P0-1..P0-8 all closed (server verifier, attestation, JCS v2, confidence, UWB mode, NFC SDM, docs, SECURITY-MODEL).
+- **P1-7** FFI: uniffi 0.33 + 8 `*Source` bridges (GNSS, BLE, Wi-Fi, UWB, NFC, tee-attest, ultrasonic, biometric).
+- **P1-10** proptest suite + cargo-fuzz targets.
+- **P1-3** GNSS hardening: OSNMA pass-through, constellation_count, mean_cn0_dbhz factors.
+- **P1-6** CV/PAD policy: injection_detected, require_injection_check, ISO/IEC 30107-3 vocabulary.
+- **P1-8 design** `docs/PRIVACY.md` (PrivacyProfile Minimal/Standard/Audit, redact_evidence) — impl in progress.
 
-## Done — research P1 (so far)
+## In progress
 
-- **P1-7** FFI completeness: uniffi 0.28→0.33; Swift/Kotlin `*Source` bridges for
-  BLE, Wi-Fi, UWB, NFC, tee-attest, ultrasonic, biometric (+ GNSS) — 8 bridges;
-  `crates/ffi/README.md` capability matrix.
-- **P1-10** property-based tests (`proptest`) in core/totp + `fuzz/` targets (canonicalize,
-  policy_hash, policy_eval) + adversarial coverage.
-
-## In progress (this round)
-
-- **P1-8** privacy pass design → `docs/PRIVACY.md` (`planner`).
-- **P1-3** GNSS hardening (`coder`).
-- **P1-6** CV/PAD policy (`coder-cvpad`).
+- `coder` → P1-8 privacy pass implementation (core/src/privacy.rs, Policy.privacy_profile, redact in PresenceVerifier).
+- `planner` → P1-1 secure-ranging strategy → `docs/SECURE-RANGING.md`.
 
 ## Remaining P1
 
-P1-1 secure-ranging strategy · P1-2 BLE rework (Channel Sounding) · P1-4 CAMARA adapter ·
-P1-5 attestation breadth · P1-9 H3 ZK.
+P1-1 secure ranging · P1-2 BLE rework · P1-4 CAMARA adapter · P1-5 attestation breadth · P1-9 H3 ZK.
