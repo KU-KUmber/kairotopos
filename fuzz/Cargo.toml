@@ -1,0 +1,28 @@
+[package]
+name = "kairotopos-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.kairotopos-core]
+path = "../crates/core"
+
+# Prevent this from being built by a plain `cargo build` (cargo-fuzz targets use
+# libFuzzer and are run with `cargo fuzz`).
+[[bin]]
+name = "canonicalize"
+path = "fuzz_targets/canonicalize.rs"
+
+[[bin]]
+name = "policy_hash"
+path = "fuzz_targets/policy_hash.rs"
+
+[[bin]]
+name = "policy_eval"
+path = "fuzz_targets/policy_eval.rs"
