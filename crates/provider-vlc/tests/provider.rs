@@ -270,6 +270,31 @@ fn capture_duration_is_derived_from_nonce_length_and_symbol_rate() {
 }
 
 #[test]
+fn capture_duration_is_bit_rate_based_not_doubled() {
+    let source = Arc::new(MockVlcSource::new(make_frames(
+        ook_luminance(NONCE.as_bytes(), FRAMES_PER_SYMBOL, LOW, HIGH),
+        FRAME_RATE_HZ,
+        CAPTURED_AT_MS,
+    )));
+    let vlc = VlcPresenceProvider::new(source.clone()).with_now_ms(NOW_MS);
+    vlc.verify(&challenge(NONCE)).unwrap();
+
+    // `symbol_rate_hz` is a bit rate: the frame is
+    // `(preamble + length + payload) * 8` bits at `symbol_rate_hz` bits/s, plus
+    // 25% headroom and a fixed 25 ms pad. Manchester's two half-symbols per bit
+    // must NOT double the bit count (that would ~double the capture duration).
+    let payload_len = NONCE.len();
+    let frame_bits = (2 + 1 + payload_len) * 8;
+    let symbol_rate_hz = u64::from(VlcProviderConfig::default().symbol_rate_hz);
+    let frame_ms = (frame_bits as u64 * 1_000).div_ceil(symbol_rate_hz);
+    let expected = frame_ms + frame_ms / 4 + 25;
+
+    assert_eq!(source.requested_durations_ms(), vec![expected]);
+    assert!(expected >= frame_ms);
+    assert!(expected < frame_ms * 2);
+}
+
+#[test]
 fn propagates_source_errors() {
     let vlc = provider(MockVlcSource::failing());
     match vlc.verify(&challenge(NONCE)).unwrap_err() {
@@ -564,6 +589,8 @@ fn rejects_future_capture() {
     let source = MockVlcSource::new(make_frames(luminance, FRAME_RATE_HZ, NOW_MS + 1));
     let evidence = provider(source).verify(&challenge(NONCE)).unwrap();
     assert_eq!(evidence.confidence, 0.0);
+    // A future-dated capture is a replay signal, consistent with the stale case.
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
 }
 
 #[test]
@@ -623,7 +650,7 @@ fn default_config_is_valid_and_supports_both_modulations() {
     let config = VlcProviderConfig::default();
     assert!(config.validate().is_ok());
     assert_eq!(config.symbol_rate_hz, SYMBOL_RATE_HZ);
-    assert_eq!(config.base_confidence, 0.8);
+    assert_eq!(config.base_confidence, 0.45);
     assert!((0.0..=1.0).contains(&config.base_confidence));
     // At the default 30 fps floor, 6 Hz symbols leave at least 4 frames per
     // bit, so both OOK and Manchester are decodable with the defaults.

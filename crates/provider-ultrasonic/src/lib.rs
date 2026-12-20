@@ -24,7 +24,7 @@
 //!    than `max_capture_age_ms` or timestamped in the future), too quiet or too
 //!    noisy in the carrier band, or that carries a different nonce. A capture
 //!    that carries the *challenge nonce* with enough in-band energy yields
-//!    `confidence = base_confidence` (default `0.8`).
+//!    `confidence = base_confidence` (default `0.45`).
 //!
 //! `verify` deliberately does **not** call [`UltrasonicSource::play`]: a device
 //! that plays the expected code and then records its own speaker would only
@@ -180,7 +180,7 @@ pub struct UltrasonicProviderConfig {
     /// Must be `> 0`. Default `5_000`.
     pub max_capture_age_ms: u64,
     /// Confidence emitted for a valid, in-band challenge code. Must be within
-    /// `[0.0, 1.0]`. Default `0.8`: the code proves the nonce was received over
+    /// `[0.0, 1.0]`. Default `0.45`: the code proves the nonce was received over
     /// the audio channel, but ultrasonic capture remains a self-reported sensor
     /// claim, so the provider does not reach full proof on its own.
     pub base_confidence: f64,
@@ -202,7 +202,7 @@ impl Default for UltrasonicProviderConfig {
             symbol_duration_ms: 8,
             capture_duration_ms: 2_000,
             max_capture_age_ms: 5_000,
-            base_confidence: 0.8,
+            base_confidence: 0.45,
             snr_threshold: 6.0,
             min_band_power: 1e-5,
         }

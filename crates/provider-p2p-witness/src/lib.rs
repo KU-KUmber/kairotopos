@@ -239,6 +239,9 @@ pub struct P2pWitnessProviderConfig {
     pub trusted_witnesses: Vec<Vec<u8>>,
     /// Minimum number of *distinct* trusted witnesses with a valid proof.
     /// Must be at least 1.
+    ///
+    /// Defaults to `2` (anti-collusion): a single enrolled key — or a single
+    /// compromised device — must not be able to satisfy the quorum on its own.
     pub threshold_k: usize,
     /// Reject proofs older than this many milliseconds. Must be > 0.
     pub max_proof_age_ms: u64,
@@ -250,7 +253,7 @@ impl Default for P2pWitnessProviderConfig {
     fn default() -> Self {
         Self {
             trusted_witnesses: Vec::new(),
-            threshold_k: 1,
+            threshold_k: 2,
             max_proof_age_ms: 30_000,
             base_confidence: 0.85,
         }

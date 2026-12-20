@@ -279,7 +279,7 @@ fn default_config_is_safe_and_valid() {
     let config = P2pWitnessProviderConfig::default();
     assert!(config.validate().is_ok());
     assert!(config.trusted_witnesses.is_empty(), "must fail closed");
-    assert_eq!(config.threshold_k, 1);
+    assert_eq!(config.threshold_k, 2);
     assert_eq!(config.max_proof_age_ms, 30_000);
     assert_eq!(config.base_confidence, 0.85);
 }
@@ -342,7 +342,7 @@ fn sanitized_config_drops_bad_anchors_and_repairs_numbers() {
         fixed.trusted_witnesses,
         vec![public_key(&key), public_key(&other)]
     );
-    assert_eq!(fixed.threshold_k, 1);
+    assert_eq!(fixed.threshold_k, 2);
     assert_eq!(fixed.max_proof_age_ms, 30_000);
     assert_eq!(fixed.base_confidence, 0.85);
     assert!(fixed.validate().is_ok());
@@ -351,30 +351,31 @@ fn sanitized_config_drops_bad_anchors_and_repairs_numbers() {
 #[test]
 fn zero_threshold_and_invalid_confidence_are_sanitized_at_construction() {
     let key = signing_key(1);
+    let key2 = signing_key(2);
     let unsafe_config = P2pWitnessProviderConfig {
         threshold_k: 0,
         max_proof_age_ms: 0,
         base_confidence: f64::NAN,
-        ..config(&[&key], 1)
+        ..config(&[&key, &key2], 2)
     };
 
-    // A zero threshold must not let an empty peer list pass.
+    // A zero threshold must not let an empty peer list pass: it is repaired to
+    // the default anti-collusion quorum of 2.
     let source = Arc::new(MockSource::new(Vec::new()));
     let evidence = build_provider(source, unsafe_config.clone(), NOW_MS)
         .verify(&challenge())
         .unwrap();
     assert_eq!(evidence.confidence, 0.0);
     assert_eq!(reason(&evidence), Some("insufficient_valid_witnesses"));
-    assert_eq!(count(&evidence, "threshold_k"), 1);
+    assert_eq!(count(&evidence, "threshold_k"), 2);
 
     // The NaN confidence is replaced by the default, and the zero age window
-    // by the default window, so a fresh proof is accepted with a finite score.
-    let source = Arc::new(MockSource::new(vec![Peer::sign(
-        "peer-a",
-        "witness-a",
-        &key,
-        NOW_MS,
-    )]));
+    // by the default window. Two distinct witnesses meet the repaired quorum,
+    // so the proof is accepted with a finite score.
+    let source = Arc::new(MockSource::new(vec![
+        Peer::sign("peer-a", "witness-a", &key, NOW_MS),
+        Peer::sign("peer-b", "witness-b", &key2, NOW_MS),
+    ]));
     let evidence = build_provider(source, unsafe_config, NOW_MS)
         .verify(&challenge())
         .unwrap();

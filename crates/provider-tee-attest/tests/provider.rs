@@ -9,7 +9,7 @@ use kairotopos_core::{Error, Result};
 use kairotopos_provider_tee_attest::{
     AttestPlatform, AttestationResult, TeeAttestPresenceProvider, TeeAttestProvider,
     TeeAttestProviderConfig, TeeAttestSource, DEFAULT_BASE_CONFIDENCE,
-    DEFAULT_MAX_ATTESTATION_AGE_MS, MAX_BASE_CONFIDENCE, PROVIDER_ID,
+    DEFAULT_MAX_ATTESTATION_AGE_MS, MAX_ASSERTION_BYTES, MAX_BASE_CONFIDENCE, PROVIDER_ID,
 };
 
 const NOW_MS: u64 = 1_000_000;
@@ -127,8 +127,10 @@ fn matching_nonce_is_accepted_with_expected_evidence() {
     assert_eq!(evidence.challenge_id, ch.id);
     assert_eq!(evidence.nonce, ch.nonce);
     assert_eq!(evidence.collected_at, NOW_MS);
+    // Default confidence is 0.0: the attestation is not cryptographically
+    // verified by this crate, so a matched nonce earns no positive trust.
     assert_eq!(evidence.confidence, DEFAULT_BASE_CONFIDENCE);
-    assert!(evidence.confidence > 0.0);
+    assert_eq!(evidence.confidence, 0.0);
     assert!(evidence.confidence < 0.5);
     assert!(evidence.anti_spoof.is_none());
 
@@ -282,6 +284,23 @@ fn empty_assertion_is_rejected() {
         Some("empty_assertion")
     );
     assert_eq!(raw_str(&evidence, "assertion"), Some(""));
+    assert!(evidence.anti_spoof.is_none());
+}
+
+#[test]
+fn oversized_assertion_is_rejected() {
+    let ch = challenge(NOW_MS);
+    let mut result = valid_result(&ch, NOW_MS);
+    result.assertion = vec![0xAA; MAX_ASSERTION_BYTES + 1];
+    let source = Arc::new(MockTeeAttestSource::new(result));
+
+    let evidence = provider(&source, NOW_MS).verify(&ch).unwrap();
+
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        raw_str(&evidence, "rejection_reason"),
+        Some("assertion_too_large")
+    );
     assert!(evidence.anti_spoof.is_none());
 }
 
@@ -509,7 +528,7 @@ fn default_config_is_valid_and_below_policy_threshold() {
     assert_eq!(config.base_confidence, DEFAULT_BASE_CONFIDENCE);
     // The default and the tunable ceiling both sit strictly below the default
     // 0.5 policy threshold (the compile-time invariants live in the crate).
-    assert!(config.base_confidence > 0.0);
+    assert!(config.base_confidence >= 0.0);
     assert!(config.base_confidence < 0.5);
     assert!(config.base_confidence <= MAX_BASE_CONFIDENCE);
 }

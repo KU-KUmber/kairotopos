@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kairotopos_core::challenge::system_time_ms;
+use kairotopos_core::challenge::{system_time_ms, ALLOWED_CLOCK_SKEW_MS};
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::{
     AntiSpoofSignals, EvidenceKind, PresenceChallenge, PresenceEvidence, ProviderId,
@@ -33,7 +33,11 @@ use serde_json::Value;
 
 /// Confidence multiplier applied when insecure ranging is explicitly allowed
 /// (`require_secure_session = false`) and the range carries no session token.
-const INSECURE_CONFIDENCE_FACTOR: f64 = 0.6;
+///
+/// `base_confidence * INSECURE_CONFIDENCE_FACTOR` is `0.95 * 0.4 = 0.38`, which
+/// stays below the default `0.5` policy threshold so an unauthenticated range
+/// cannot satisfy a default single-factor policy on its own.
+const INSECURE_CONFIDENCE_FACTOR: f64 = 0.4;
 
 /// `raw` map key marking a relay/replay rejection for observability.
 const RAW_RELAY_DETECTED: &str = "relay_detected";
@@ -56,6 +60,12 @@ pub struct UwbRange {
     pub distance_stddev_m: f64,
     /// Opaque token produced by a secure ranging session. Empty means the
     /// range was *not* authenticated by a secure session.
+    ///
+    /// The token is deliberately opaque to this crate: its cryptographic
+    /// validity is guaranteed by the native secure-ranging layer (IEEE
+    /// 802.15.4z / FiRa), which binds the session to the challenge nonce. The
+    /// provider only checks non-emptiness ([`UwbRange::has_secure_session`]) as
+    /// the relay/replay gate; it never interprets the token bytes.
     pub session_token: Vec<u8>,
     /// Range measurement time in Unix milliseconds.
     pub measured_at_ms: u64,
@@ -112,6 +122,10 @@ pub struct UwbProviderConfig {
     /// configured, a range without an azimuth reading is rejected because it
     /// cannot prove the device is inside the sector.
     pub allowed_azimuth_deg: Option<(f64, f64)>,
+    /// Reject a range whose `measured_at_ms` is older than this many
+    /// milliseconds, or timestamped more than `ALLOWED_CLOCK_SKEW_MS` in the
+    /// future. Must be `> 0`. Default `5_000`.
+    pub max_range_age_ms: u64,
     /// Upper confidence bound for a clean, securely ranged result. Must be
     /// within `[0, 1]`; defaults to `0.95` because secure ranging is a strong
     /// proximity factor.
@@ -125,6 +139,7 @@ impl Default for UwbProviderConfig {
             max_stddev_m: 0.25,
             require_secure_session: true,
             allowed_azimuth_deg: None,
+            max_range_age_ms: 5_000,
             base_confidence: 0.95,
         }
     }
@@ -154,6 +169,9 @@ impl UwbProviderConfig {
                     "allowed_azimuth_deg bounds must be finite, got ({min_deg}, {max_deg})"
                 ));
             }
+        }
+        if self.max_range_age_ms == 0 {
+            return Err("max_range_age_ms must be > 0".to_string());
         }
         if !(0.0..=1.0).contains(&self.base_confidence) {
             return Err(format!(
@@ -189,6 +207,11 @@ impl UwbProviderConfig {
             },
             require_secure_session: self.require_secure_session,
             allowed_azimuth_deg,
+            max_range_age_ms: if self.max_range_age_ms > 0 {
+                self.max_range_age_ms
+            } else {
+                defaults.max_range_age_ms
+            },
             base_confidence: if self.base_confidence.is_finite() {
                 self.base_confidence.clamp(0.0, 1.0)
             } else {
@@ -288,8 +311,9 @@ impl UwbPresenceProvider {
 
     /// Apply the rejection checks and, when they all pass, compute confidence.
     ///
-    /// Order: structural sanity → secure-session token → peer identity →
-    /// distance bound → standard-deviation bound → azimuth sector → confidence.
+    /// Order: structural sanity → freshness → secure-session token → peer
+    /// identity → distance bound → standard-deviation bound → azimuth sector →
+    /// confidence.
     fn evaluate(
         &self,
         challenge: &PresenceChallenge,
@@ -306,6 +330,38 @@ impl UwbPresenceProvider {
                 0.0,
                 Some(rejection_raw(None, "malformed_range")),
                 None,
+            );
+        }
+
+        // Freshness: a range timestamped in the future, or older than the
+        // allowed age, is a replay. A small forward skew is tolerated because
+        // the range may complete after `now_ms` was sampled.
+        if range.measured_at_ms > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) {
+            let mut raw = rejection_raw(Some(range), "range_in_future");
+            raw.insert(RAW_RELAY_DETECTED.to_string(), Value::Bool(true));
+            return self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(raw),
+                Some(AntiSpoofSignals {
+                    replay_detected: Some(true),
+                    ..AntiSpoofSignals::default()
+                }),
+            );
+        }
+        if now_ms.saturating_sub(range.measured_at_ms) > self.config.max_range_age_ms {
+            let mut raw = rejection_raw(Some(range), "stale_range");
+            raw.insert(RAW_RELAY_DETECTED.to_string(), Value::Bool(true));
+            return self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(raw),
+                Some(AntiSpoofSignals {
+                    replay_detected: Some(true),
+                    ..AntiSpoofSignals::default()
+                }),
             );
         }
 

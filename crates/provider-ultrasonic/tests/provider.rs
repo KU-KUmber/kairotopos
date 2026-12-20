@@ -229,7 +229,7 @@ fn accepts_capture_carrying_the_challenge_nonce() {
     assert_eq!(evidence.challenge_id, challenge.id);
     assert_eq!(evidence.nonce, NONCE);
     assert_eq!(evidence.collected_at, NOW_MS);
-    assert!((evidence.confidence - 0.8).abs() < 1e-12);
+    assert!((evidence.confidence - 0.45).abs() < 1e-12);
     assert!(
         evidence.confidence < 1.0,
         "ultrasonic is not full proof alone"

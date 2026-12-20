@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use kairotopos_core::challenge::ChallengeBuilder;
+use kairotopos_core::challenge::{ChallengeBuilder, ALLOWED_CLOCK_SKEW_MS};
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence};
 use kairotopos_core::{Error, Result};
@@ -349,6 +349,52 @@ fn rejects_non_finite_readings() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn rejects_stale_range_as_replay() {
+    let max_age = UwbProviderConfig::default().max_range_age_ms;
+    let stale = UwbRange {
+        measured_at_ms: NOW_MS - max_age - 1,
+        ..range()
+    };
+    let (p, _) = provider(stale);
+    let evidence = p.verify(&challenge()).unwrap();
+
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        raw(&evidence)["rejection_reason"],
+        Value::String("stale_range".to_string())
+    );
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
+}
+
+#[test]
+fn rejects_future_range_as_replay() {
+    let future = UwbRange {
+        measured_at_ms: NOW_MS + ALLOWED_CLOCK_SKEW_MS + 1,
+        ..range()
+    };
+    let (p, _) = provider(future);
+    let evidence = p.verify(&challenge()).unwrap();
+
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(
+        raw(&evidence)["rejection_reason"],
+        Value::String("range_in_future".to_string())
+    );
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
+}
+
+#[test]
+fn accepts_range_at_max_age_boundary() {
+    let max_age = UwbProviderConfig::default().max_range_age_ms;
+    let boundary = UwbRange {
+        measured_at_ms: NOW_MS - max_age,
+        ..range()
+    };
+    let (p, _) = provider(boundary);
+    assert!(p.verify(&challenge()).unwrap().confidence > 0.9);
+}
+
+#[test]
 fn missing_session_token_is_rejected_as_relay() {
     let insecure = UwbRange {
         session_token: Vec::new(),
@@ -390,7 +436,10 @@ fn insecure_mode_uses_range_once_and_discounts_confidence() {
     let (p, mock) = provider_with(insecure, Some(config));
     let evidence = p.verify(&challenge()).unwrap();
 
-    assert!(evidence.confidence > 0.5);
+    // An explicitly allowed insecure range is discounted below the default 0.5
+    // policy threshold (0.95 * 0.4 = 0.38).
+    assert!(evidence.confidence > 0.0);
+    assert!(evidence.confidence <= 0.45);
     assert!(evidence.confidence < 0.95);
     assert!(evidence.confidence.is_finite());
     assert!(evidence.anti_spoof.is_none());
@@ -700,6 +749,7 @@ fn default_config_is_valid_and_secure_by_default() {
     assert!((config.base_confidence - 0.95).abs() < 1e-9);
     assert!(config.max_distance_m > 0.0);
     assert!(config.max_stddev_m > 0.0);
+    assert!(config.max_range_age_ms > 0);
 }
 
 #[test]
@@ -729,6 +779,12 @@ fn validate_rejects_invalid_config() {
         };
         assert!(config.validate().is_err(), "base_confidence = {bad}");
     }
+
+    let config = UwbProviderConfig {
+        max_range_age_ms: 0,
+        ..base.clone()
+    };
+    assert!(config.validate().is_err(), "zero range age window");
 
     for bad_sector in [
         (f64::NAN, 10.0),
@@ -772,6 +828,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
         max_stddev_m: 0.0,
         require_secure_session: false,
         allowed_azimuth_deg: Some((f64::NAN, 10.0)),
+        max_range_age_ms: 0,
         base_confidence: f64::NAN,
     };
     let sanitized = config.sanitized();
@@ -781,6 +838,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
     assert_eq!(sanitized.max_stddev_m, defaults.max_stddev_m);
     assert!(!sanitized.require_secure_session);
     assert_eq!(sanitized.allowed_azimuth_deg, None);
+    assert_eq!(sanitized.max_range_age_ms, defaults.max_range_age_ms);
     assert_eq!(sanitized.base_confidence, defaults.base_confidence);
     assert!(sanitized.validate().is_ok());
 
@@ -790,12 +848,14 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
         max_stddev_m: 0.1,
         require_secure_session: true,
         allowed_azimuth_deg: Some((-10.0, 10.0)),
+        max_range_age_ms: 2_000,
         base_confidence: 1.5,
     };
     let sanitized = config.sanitized();
     assert_eq!(sanitized.max_distance_m, 2.5);
     assert_eq!(sanitized.max_stddev_m, 0.1);
     assert_eq!(sanitized.allowed_azimuth_deg, Some((-10.0, 10.0)));
+    assert_eq!(sanitized.max_range_age_ms, 2_000);
     assert_eq!(sanitized.base_confidence, 1.0);
 }
 

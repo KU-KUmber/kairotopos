@@ -45,7 +45,7 @@ fn default_config_is_valid() {
     assert!(config.validate().is_ok());
     assert_eq!(config.frequency_hz, 20_000);
     assert!((MIN_FREQUENCY_HZ..=MAX_FREQUENCY_HZ).contains(&config.frequency_hz));
-    assert_eq!(config.base_confidence, 0.8);
+    assert_eq!(config.base_confidence, 0.45);
     assert!(config.min_band_power > 0.0);
     assert!(config.snr_threshold > 0.0);
 }

@@ -12,7 +12,7 @@ use kairotopos_provider_biometric::{
 const NOW_MS: u64 = 1_000_000;
 /// Default device-ownership confidence ceiling. Never 1.0: biometrics prove
 /// ownership of the device, not its location.
-const DEFAULT_BASE_CONFIDENCE: f64 = 0.7;
+const DEFAULT_BASE_CONFIDENCE: f64 = 0.45;
 const ALL_MODALITIES: [BiometricModality; 3] = [
     BiometricModality::FaceId,
     BiometricModality::TouchId,
@@ -116,7 +116,7 @@ fn success_yields_full_provider_confidence() {
     let evidence = p.verify(&challenge).unwrap();
 
     // "Full confidence" for this provider is the configured ownership ceiling
-    // (0.7 by default), not 1.0: a biometric scan proves possession of the
+    // (0.45 by default), not 1.0: a biometric scan proves possession of the
     // device, not that the device is at any location.
     assert_eq!(evidence.confidence, DEFAULT_BASE_CONFIDENCE);
     assert_eq!(

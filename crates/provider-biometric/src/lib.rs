@@ -11,7 +11,7 @@
 //! device — or its owner — is at any particular location. The provider ignores
 //! [`PresenceChallenge::geo`] entirely and emits no location evidence. An
 //! accepted result is therefore capped at
-//! [`BiometricProviderConfig::base_confidence`] (default `0.7`), the
+//! [`BiometricProviderConfig::base_confidence`] (default `0.45`), the
 //! device-ownership factor, and is meant to be fused by policy with a
 //! location-bearing modality (QR, GNSS, BLE, ...) rather than used as
 //! standalone presence proof.
@@ -149,7 +149,7 @@ pub struct BiometricProviderConfig {
     /// Results timestamped in the future are always rejected as invalid.
     pub max_result_age_ms: u64,
     /// Confidence awarded for an accepted result: the device-ownership factor.
-    /// Defaults to `0.7` (biometrics prove who holds the device, not where it
+    /// Defaults to `0.45` (biometrics prove who holds the device, not where it
     /// is). Must be finite and within `[0.0, 1.0]`.
     pub base_confidence: f64,
 }
@@ -163,7 +163,7 @@ impl Default for BiometricProviderConfig {
                 BiometricModality::AndroidBiometric,
             ],
             max_result_age_ms: 30_000,
-            base_confidence: 0.7,
+            base_confidence: 0.45,
         }
     }
 }
@@ -187,7 +187,7 @@ impl BiometricProviderConfig {
     }
 
     /// Return a copy where a non-finite or out-of-range `base_confidence` is
-    /// replaced by its default (`0.7`).
+    /// replaced by its default (`0.45`).
     ///
     /// This guarantees the provider can never emit a non-finite or
     /// out-of-range confidence even when a caller builds a config by hand and

@@ -13,7 +13,8 @@
 //!
 //! That property is enforced by default:
 //!
-//! - [`DEFAULT_BASE_CONFIDENCE`] is `0.45`, and
+//! - [`DEFAULT_BASE_CONFIDENCE`] is `0.0` (an unverified attestation earns no
+//!   positive trust), and
 //! - [`TeeAttestProviderConfig::validate`] caps `base_confidence` at
 //!   [`MAX_BASE_CONFIDENCE`] (`0.49`), strictly below the default `0.5` policy
 //!   threshold.
@@ -63,11 +64,15 @@
 //!   `accountDetails` verdicts, package name and signing-certificate digest,
 //!   timestamp, and replay handling.
 //!
-//! A positive confidence from this provider therefore means *"the source
-//! returned a well-formed, fresh, challenge-bound attestation from an allowed
-//! platform"* — **not** *"the attestation is cryptographically valid"*. The
-//! server-side verifier (`kairotopos-verifier`) does not yet parse these
-//! formats; wiring the real verdict check there is a server-side follow-up.
+//! A well-formed, fresh, challenge-bound attestation from an allowed platform
+//! is reported at the configured `base_confidence`, which defaults to `0.0`
+//! because the platform verdict is **not verified here**. A deployment that
+//! wires real server-side verdict verification into its source may raise the
+//! ceiling (up to [`MAX_BASE_CONFIDENCE`]), but a positive confidence must never
+//! be interpreted as *"the attestation is cryptographically valid"* unless that
+//! verification actually ran. The server-side verifier
+//! (`kairotopos-verifier`) does not yet parse these formats; wiring the real
+//! verdict check there is a server-side follow-up.
 //!
 //! ## The source pattern
 //!
@@ -161,7 +166,8 @@
 //! let challenge = ChallengeBuilder::new().now_ms(1_000_000).build()?;
 //! let provider = TeeAttestProvider::new(Arc::new(NativeSource)).with_now_ms(1_000_000);
 //! let evidence = provider.verify(&challenge)?;
-//! assert!(evidence.confidence > 0.0);
+//! // The default confidence is 0.0: this crate does not verify the attestation.
+//! assert_eq!(evidence.confidence, 0.0);
 //! assert!(evidence.confidence < 0.5);
 //! # Ok::<(), kairotopos_core::Error>(())
 //! ```
@@ -185,9 +191,18 @@ pub const PROVIDER_ID: &str = "tee-attest";
 /// Default maximum accepted attestation age (ms).
 pub const DEFAULT_MAX_ATTESTATION_AGE_MS: u64 = 30_000;
 
-/// Default confidence for an accepted attestation. Deliberately below the
-/// default `0.5` policy threshold: device integrity is not a location proof.
-pub const DEFAULT_BASE_CONFIDENCE: f64 = 0.45;
+/// Upper bound on the accepted size of a single `assertion` (bytes). The
+/// assertion is base64url-encoded into `PresenceEvidence.raw`, so a hostile
+/// source returning an unbounded blob could otherwise bloat the evidence.
+pub const MAX_ASSERTION_BYTES: usize = 64 * 1024;
+
+/// Default confidence for an accepted attestation. Deliberately `0.0`: this
+/// crate does **not** cryptographically verify the attestation (that is
+/// server-side), so a well-formed, fresh, challenge-bound attestation from an
+/// allowed platform earns no positive trust on its own. A deployment that wires
+/// real server-side verdict verification into the source may raise
+/// `base_confidence` up to [`MAX_BASE_CONFIDENCE`].
+pub const DEFAULT_BASE_CONFIDENCE: f64 = 0.0;
 
 /// Hard ceiling for `base_confidence`: strictly below the default `0.5` policy
 /// threshold, so an unweighted, default-threshold policy can never be satisfied
@@ -197,7 +212,7 @@ pub const MAX_BASE_CONFIDENCE: f64 = 0.49;
 
 // Compile-time invariant: even the tunable ceiling stays strictly below the
 // default `0.5` policy threshold, and the default is within the valid range.
-const _: () = assert!(DEFAULT_BASE_CONFIDENCE > 0.0);
+const _: () = assert!(DEFAULT_BASE_CONFIDENCE >= 0.0);
 const _: () = assert!(DEFAULT_BASE_CONFIDENCE <= MAX_BASE_CONFIDENCE);
 const _: () = assert!(MAX_BASE_CONFIDENCE < 0.5);
 
@@ -460,6 +475,15 @@ impl PresenceProvider for TeeAttestProvider {
                 now_ms,
                 0.0,
                 Some(rejected_raw(&result, now_ms, "empty_assertion")),
+                None,
+            ));
+        }
+        if result.assertion.len() > MAX_ASSERTION_BYTES {
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(rejected_raw(&result, now_ms, "assertion_too_large")),
                 None,
             ));
         }

@@ -474,6 +474,45 @@ fn rejects_non_finite_liveness() {
     }
 }
 
+#[test]
+fn rejects_stale_face_capture_as_replay() {
+    let max_age = CvProviderConfig::default().max_capture_age_ms;
+    let mut stale = good_face();
+    stale.captured_at_ms = NOW_MS - max_age - 1;
+
+    let (provider, _) = provider_for(stale, good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "stale_capture");
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
+}
+
+#[test]
+fn rejects_future_face_capture_as_replay() {
+    let mut future = good_face();
+    future.captured_at_ms = NOW_MS + 1;
+
+    let (provider, _) = provider_for(future, good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_confidence(&evidence, 0.0);
+    assert_eq!(raw_reason(&evidence), "capture_from_future");
+    assert_eq!(evidence.anti_spoof.unwrap().replay_detected, Some(true));
+}
+
+#[test]
+fn capture_at_max_age_boundary_is_accepted() {
+    let max_age = CvProviderConfig::default().max_capture_age_ms;
+    let mut boundary = good_face();
+    boundary.captured_at_ms = NOW_MS - max_age;
+
+    let (provider, _) = provider_for(boundary, good_config());
+    let evidence = provider.verify(&challenge()).unwrap();
+    assert_confidence(&evidence, DEFAULT_BASE_CONFIDENCE);
+    assert!(evidence.anti_spoof.is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Structural sanity: enrollment, empty / mismatched / non-finite embeddings
 // ---------------------------------------------------------------------------
@@ -927,6 +966,7 @@ fn valid_configs_pass_validation() {
         min_liveness_score: 0.0,
         allowed_position: Some((0.0, 0.0, 0.0)),
         position_radius_m: Some(0.001),
+        max_capture_age_ms: 1,
         base_confidence: 0.0,
     };
     assert!(extremes.validate().is_ok());
@@ -937,6 +977,7 @@ fn valid_configs_pass_validation() {
         min_liveness_score: 1.0,
         allowed_position: None,
         position_radius_m: None,
+        max_capture_age_ms: u64::MAX,
         base_confidence: 1.0,
     };
     assert!(upper.validate().is_ok());
@@ -1049,6 +1090,19 @@ fn validate_rejects_invalid_vps_configuration() {
             "bad radius {bad}, message: {error}"
         );
     }
+}
+
+#[test]
+fn validate_rejects_zero_capture_age() {
+    let mut config = good_config();
+    config.max_capture_age_ms = 0;
+    assert!(config.validate().is_err());
+
+    // A zero age bound is sanitized back to the default, not to a stale-open value.
+    assert_eq!(
+        config.sanitized().max_capture_age_ms,
+        CvProviderConfig::default().max_capture_age_ms
+    );
 }
 
 #[test]

@@ -30,7 +30,7 @@
 //! ## Confidence
 //!
 //! An accepted observation is reported at [`CvProviderConfig::base_confidence`]
-//! (default `0.9`) — a conservative ceiling below `1.0`, because a face match is
+//! (default `0.45`) — a conservative ceiling below `1.0`, because a face match is
 //! a self-asserted biometric claim that policy should fuse with another
 //! modality. The value is never above `base_confidence`, and `base_confidence`
 //! is sanitized to `[0.0, 1.0]` at construction.
@@ -43,17 +43,20 @@
 //! 1. **Enrollment / structural sanity** — the reference must be enrolled
 //!    (non-empty, finite); the captured embedding must be non-empty, the same
 //!    length as the reference, and finite. Non-finite liveness is rejected too.
-//! 2. **Liveness (PAD)** — `liveness_score < min_liveness_score` is rejected and
+//! 2. **Capture freshness** — a capture timestamped more than
+//!    [`CvProviderConfig::max_capture_age_ms`] in the past, or timestamped in
+//!    the future, is rejected as a replay.
+//! 3. **Liveness (PAD)** — `liveness_score < min_liveness_score` is rejected and
 //!    flagged with [`AntiSpoofSignals::replay_detected`] (`Some(true)`): a
 //!    photo/screen/mask presentation is a replay of a captured face. The
 //!    observed score and threshold are kept in `raw`.
-//! 3. **Face match** — cosine similarity must be `>= min_cosine_similarity`
+//! 4. **Face match** — cosine similarity must be `>= min_cosine_similarity`
 //!    (the bound is inclusive). A zero-norm or otherwise incomparable embedding
 //!    is rejected rather than treated as a match.
-//! 4. **Optional VPS geofence** — when configured, the localized position must
+//! 5. **Optional VPS geofence** — when configured, the localized position must
 //!    be a finite 3-D `[x, y, z]` point at Euclidean distance
 //!    `<= position_radius_m` from `allowed_position` (inclusive).
-//! 5. **Accept** — confidence is set to `base_confidence`.
+//! 6. **Accept** — confidence is set to `base_confidence`.
 //!
 //! Every [`PresenceEvidence`] carries a `raw` map for audit: `cosine_similarity`,
 //! `liveness_score`, `bbox`, `captured_at_ms`, `embedding_len`, and — when VPS
@@ -89,11 +92,11 @@
 //!
 //! ## Known limits
 //!
-//! - `captured_at_ms` is echoed in `raw` for auditing but not enforced here:
-//!   freshness is bounded by the challenge TTL (and by the native source
-//!   capturing live frames). The liveness gate is what makes a replayed capture
-//!   fail; a source that attaches a live PAD score to a stale embedding defeats
-//!   this provider.
+//! - `captured_at_ms` is echoed in `raw` for auditing and also enforced: a
+//!   capture older than [`CvProviderConfig::max_capture_age_ms`] or stamped in
+//!   the future is rejected as a replay. The liveness gate additionally makes a
+//!   replayed capture fail; a source that attaches a live PAD score to a stale
+//!   embedding is still bounded by the freshness gate here.
 //! - The VPS `confidence` and `orientation_quat` are recorded in `raw` as
 //!   informational values; the positional bound is the authoritative check, and
 //!   the reported confidence stays at `base_confidence`.
@@ -124,7 +127,7 @@ pub const DEFAULT_MIN_COSINE_SIMILARITY: f64 = 0.8;
 /// at or above this bound is accepted.
 pub const DEFAULT_MIN_LIVENESS_SCORE: f32 = 0.8;
 /// Default upper confidence bound for an accepted observation.
-pub const DEFAULT_BASE_CONFIDENCE: f64 = 0.9;
+pub const DEFAULT_BASE_CONFIDENCE: f64 = 0.45;
 
 // Rejection reasons recorded in `PresenceEvidence::raw["reason"]`. Kept as
 // constants so the strings stay in sync between the provider and its tests.
@@ -133,6 +136,8 @@ const REASON_EMPTY_EMBEDDING: &str = "empty_embedding";
 const REASON_EMBEDDING_LENGTH_MISMATCH: &str = "embedding_length_mismatch";
 const REASON_NON_FINITE_EMBEDDING: &str = "non_finite_embedding";
 const REASON_NON_FINITE_LIVENESS: &str = "non_finite_liveness";
+const REASON_STALE_CAPTURE: &str = "stale_capture";
+const REASON_FUTURE_CAPTURE: &str = "capture_from_future";
 const REASON_LIVENESS_BELOW_THRESHOLD: &str = "liveness_below_threshold";
 const REASON_EMBEDDING_NOT_COMPARABLE: &str = "embedding_not_comparable";
 const REASON_COSINE_BELOW_THRESHOLD: &str = "cosine_below_threshold";
@@ -218,8 +223,11 @@ pub struct CvProviderConfig {
     /// Must be finite and `> 0.0`, and configured together with
     /// `allowed_position`. `None` disables VPS.
     pub position_radius_m: Option<f64>,
+    /// Reject captures older than this many milliseconds (or timestamped in the
+    /// future). Must be `> 0`. Default `5_000`.
+    pub max_capture_age_ms: u64,
     /// Confidence awarded to an accepted observation. Must be finite and within
-    /// `[0.0, 1.0]`. Default `0.9` (a conservative ceiling, below full proof).
+    /// `[0.0, 1.0]`. Default `0.45` (a conservative ceiling, below full proof).
     pub base_confidence: f64,
 }
 
@@ -233,6 +241,7 @@ impl Default for CvProviderConfig {
             min_liveness_score: DEFAULT_MIN_LIVENESS_SCORE,
             allowed_position: None,
             position_radius_m: None,
+            max_capture_age_ms: 5_000,
             base_confidence: DEFAULT_BASE_CONFIDENCE,
         }
     }
@@ -298,6 +307,9 @@ impl CvProviderConfig {
                 );
             }
             (None, None) => {}
+        }
+        if self.max_capture_age_ms == 0 {
+            return Err("max_capture_age_ms must be > 0".to_string());
         }
         if !self.base_confidence.is_finite() || !(0.0..=1.0).contains(&self.base_confidence) {
             return Err(format!(
@@ -382,6 +394,11 @@ impl CvProviderConfig {
             min_liveness_score,
             allowed_position,
             position_radius_m,
+            max_capture_age_ms: if self.max_capture_age_ms > 0 {
+                self.max_capture_age_ms
+            } else {
+                defaults.max_capture_age_ms
+            },
             base_confidence,
         }
     }
@@ -535,6 +552,27 @@ impl PresenceProvider for CvPresenceProvider {
         }
         if !face.liveness_score.is_finite() {
             return Ok(self.rejected(challenge, now_ms, raw, REASON_NON_FINITE_LIVENESS, None));
+        }
+
+        // 2. Capture freshness: a capture timestamped in the future, or older
+        //    than the allowed age, is a replay of an earlier face capture.
+        if face.captured_at_ms > now_ms {
+            return Ok(self.rejected(
+                challenge,
+                now_ms,
+                raw,
+                REASON_FUTURE_CAPTURE,
+                Some(replay_signal()),
+            ));
+        }
+        if now_ms - face.captured_at_ms > self.config.max_capture_age_ms {
+            return Ok(self.rejected(
+                challenge,
+                now_ms,
+                raw,
+                REASON_STALE_CAPTURE,
+                Some(replay_signal()),
+            ));
         }
 
         // 2. Liveness / PAD gate. A printed photo, a screen replay, or a mask
@@ -767,6 +805,14 @@ fn position_distance_m(position: &[f64], allowed: (f64, f64, f64)) -> Option<f64
     // Overflowing coordinate differences yield an infinite distance: reject it
     // as unusable rather than letting it compare against the radius.
     distance.is_finite().then_some(distance)
+}
+
+/// Anti-spoof signal for a replayed (stale or future-dated) face capture.
+fn replay_signal() -> AntiSpoofSignals {
+    AntiSpoofSignals {
+        replay_detected: Some(true),
+        ..AntiSpoofSignals::default()
+    }
 }
 
 /// Build the audit `raw` map shared by every outcome of a face capture.

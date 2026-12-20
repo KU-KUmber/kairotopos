@@ -9,7 +9,7 @@
 //! [`VlcSource`] trait, which the native/FFI layer implements by reading
 //! camera frames. Because the transmitter must know the fresh challenge nonce,
 //! a clean decode is a challenge-response proof; the reported confidence is
-//! still capped at [`VlcProviderConfig::base_confidence`] (0.8 by default)
+//! still capped at [`VlcProviderConfig::base_confidence`] (0.45 by default)
 //! because a recorded light source or a replayed capture is hard to rule out
 //! from luminance alone.
 //!
@@ -119,6 +119,10 @@ pub struct DecodedFrame {
 #[derive(Debug, Clone)]
 pub struct VlcProviderConfig {
     /// Bit rate of the transmitted light code, in Hz. Must be greater than 0.
+    ///
+    /// This is a **bit rate**, not a raw symbol rate: OOK maps one bit to one
+    /// symbol and Manchester maps one bit to two half-symbols, but both decode
+    /// at `symbol_rate_hz` bits per second.
     pub symbol_rate_hz: u32,
     /// Minimum acceptable camera frame rate, in frames per second. Must be at
     /// least `2 * symbol_rate_hz` (the OOK sampling bound); a value of at least
@@ -137,7 +141,7 @@ impl Default for VlcProviderConfig {
             symbol_rate_hz: 6,
             min_frame_rate_hz: 30,
             max_capture_age_ms: 5_000,
-            base_confidence: 0.8,
+            base_confidence: 0.45,
         }
     }
 }
@@ -272,14 +276,20 @@ impl VlcPresenceProvider {
     }
 
     /// How long the native layer should capture for a frame carrying a payload
-    /// of `payload_len` bytes: enough for the slower Manchester modulation
-    /// (two symbols per bit) plus headroom for start-up latency and clock
-    /// drift.
+    /// of `payload_len` bytes: enough for the Manchester modulation (two
+    /// half-symbols per bit) plus headroom for start-up latency and clock drift.
     fn capture_duration_ms(&self, payload_len: usize) -> u64 {
         let frame_bits = (PREAMBLE.len() + 1 + payload_len) * 8;
-        let symbols = u64::try_from(frame_bits.saturating_mul(2)).unwrap_or(u64::MAX);
+        // `symbol_rate_hz` is the *bit* rate (see `VlcProviderConfig`), so the
+        // frame lasts `frame_bits / symbol_rate_hz` seconds for both OOK and
+        // Manchester. Multiplying the bit count by 2 here would double-count
+        // Manchester's two half-symbols per bit and roughly double the requested
+        // capture duration.
         let symbol_rate_hz = u64::from(self.config.symbol_rate_hz.max(1));
-        let frame_ms = symbols.saturating_mul(1_000).div_ceil(symbol_rate_hz);
+        let frame_ms = u64::try_from(frame_bits)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(1_000)
+            .div_ceil(symbol_rate_hz);
         let with_headroom = frame_ms
             .saturating_add(frame_ms / 4)
             .saturating_add(CAPTURE_HEADROOM_MS);
@@ -321,9 +331,18 @@ impl PresenceProvider for VlcPresenceProvider {
         }
 
         // Freshness: a capture stamped in the future is not usable, and a stale
-        // capture is treated as a replay.
+        // capture is treated as a replay. Both are one-directional replay
+        // signals, consistent with the stale branch below.
         if capture.captured_at_ms > now_ms {
-            return Ok(self.evidence(challenge, now_ms, 0.0, None));
+            return Ok(self.evidence(
+                challenge,
+                now_ms,
+                0.0,
+                Some(AntiSpoofSignals {
+                    replay_detected: Some(true),
+                    ..AntiSpoofSignals::default()
+                }),
+            ));
         }
         if now_ms - capture.captured_at_ms > self.config.max_capture_age_ms {
             return Ok(self.evidence(
