@@ -13,6 +13,9 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
 kairotopos-core.workspace = true
+kairotopos-provider-gnss = { path = "../provider-gnss" }
 kairotopos-totp.workspace = true
 uniffi.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
