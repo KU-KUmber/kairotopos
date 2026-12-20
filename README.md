@@ -10,10 +10,27 @@ fuses heterogeneous hardware and network sensors behind a uniform
 `PresenceProvider` trait and a pluggable **Policy Engine** (Sensor Fusion).
 
 > **Status:** complete — 25 crates (18 providers + `core`, `geo`, `totp`,
-> `attestation`, `camara`, `verifier`, `ffi`), 694 passing tests, and full
-> Swift/Kotlin bindings (uniffi 0.33, 8 `*Source` bridges). Per-provider API
-> details live in [`docs/PROVIDERS.md`](./docs/PROVIDERS.md); the server model is
-> in [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
+> `attestation`, `camara`, `verifier`, `ffi`) + the `examples/quickstart` example,
+> 762 passing tests, and full Swift/Kotlin bindings (uniffi 0.33, 8 `*Source`
+> bridges). Per-provider API details live in
+> [`docs/PROVIDERS.md`](./docs/PROVIDERS.md); the server model is in
+> [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
+
+## Quickstart
+
+Run the complete proof-of-presence flow in one command — the server issues a
+challenge, a GNSS-backed client proves presence inside a geofence and signs the
+payload, the server accepts it, and replay, tampering and a policy rejection are
+each rejected. No hardware, network or API keys are required:
+
+```bash
+cargo run -p kairotopos-examples
+```
+
+The runnable crate is [`examples/quickstart`](./examples/quickstart); the
+walkthrough, expected output and an adaptable code snippet are in
+[`docs/QUICKSTART.md`](./docs/QUICKSTART.md). For building, testing and the QR /
+multi-factor snippets, see [Build, test & code examples](#build-test--code-examples).
 
 ## Why Proof of Presence?
 
@@ -119,7 +136,7 @@ server-side policy from a
    single-use nonce consume → audience/subject/action/policy binding → evidence
    re-verification → server-side policy re-evaluation).
 
-## Quick start
+## Build, test & code examples
 
 ```bash
 cargo build --workspace --release
@@ -298,6 +315,8 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 - [`docs/BINDINGS.md`](./docs/BINDINGS.md) — generated Swift/Kotlin bindings.
 - [`docs/ZK-LOCATION.md`](./docs/ZK-LOCATION.md) — zk-location provider design & implementation.
 - [`docs/RESEARCH.md`](./docs/RESEARCH.md) — technology landscape & action list.
+- [`docs/QUICKSTART.md`](./docs/QUICKSTART.md) — runnable quickstart walkthrough (`examples/quickstart`).
+- [`docs/REPORT.ru.md`](./docs/REPORT.ru.md) — полный обзор-погружение (на русском, с English summary).
 
 ## Repository layout
 
@@ -310,6 +329,7 @@ kairotopos/
 │   ├── swift/
 │   └── kotlin/
 ├── docs/                 # design & reference docs
+├── examples/             # runnable quickstart (kairotopos-examples)
 └── crates/
     ├── core/                # platform-agnostic kernel
     ├── geo/                 # pure geospatial math

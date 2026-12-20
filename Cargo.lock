@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-attestation"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "ciborium",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-camara"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde",
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1427,8 +1427,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-examples"
+version = "0.1.1"
+dependencies = [
+ "kairotopos-core",
+ "kairotopos-provider-gnss",
+ "kairotopos-verifier",
+]
+
+[[package]]
 name = "kairotopos-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "kairotopos-provider-biometric",
@@ -1448,21 +1457,21 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-geo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
 ]
 
 [[package]]
 name = "kairotopos-provider-ambient"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
 ]
 
 [[package]]
 name = "kairotopos-provider-baro"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "kairotopos-geo",
@@ -1470,14 +1479,14 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-biometric"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
 ]
 
 [[package]]
 name = "kairotopos-provider-ble"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hmac",
  "kairotopos-core",
@@ -1487,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-cellular"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde_json",
@@ -1495,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-cv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde_json",
@@ -1503,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-gnss"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "kairotopos-geo",
@@ -1512,14 +1521,14 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-imu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
 ]
 
 [[package]]
 name = "kairotopos-provider-ip-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde_json",
@@ -1527,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-nfc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "cmac",
@@ -1539,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-p2p-witness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ed25519-dalek",
  "kairotopos-core",
@@ -1549,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-qr-dynamic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "kairotopos-totp",
@@ -1559,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-tee-attest"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "kairotopos-core",
@@ -1568,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-ultrasonic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde_json",
@@ -1576,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-uwb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "serde_json",
@@ -1584,14 +1593,14 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-vlc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
 ]
 
 [[package]]
 name = "kairotopos-provider-wifi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kairotopos-core",
  "kairotopos-geo",
@@ -1600,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-provider-zk-location"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ark-bls12-381",
  "ark-ff",
@@ -1620,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-totp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hmac",
  "proptest",
@@ -1631,9 +1640,12 @@ dependencies = [
 
 [[package]]
 name = "kairotopos-verifier"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "ed25519-dalek",
  "kairotopos-core",
+ "kairotopos-provider-p2p-witness",
+ "kairotopos-provider-qr-dynamic",
  "kairotopos-provider-zk-location",
  "kairotopos-totp",
  "serde_json",

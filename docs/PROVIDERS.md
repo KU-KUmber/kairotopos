@@ -75,6 +75,15 @@ cryptographically (a provider with no registered hook yields
 `degraded` verifications by default. See
 [`SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md).
 
+Real `EvidenceVerifier` hooks live in the provider crates and are injected by
+the application: `ZkLocationVerifier` (`zk-location`), `SdmVerifier` (`nfc`),
+`QrTotpEvidenceVerifier` (`qr-dynamic`) and `P2pWitnessEvidenceVerifier`
+(`p2p-witness`). Real TEE verifiers live in `kairotopos-attestation`. The
+`kairotopos-verifier::hooks` placeholders for `tee-attest` and `nfc` fail
+closed until a real verifier is injected. The evidence-side `raw` encodings the
+hooks re-check (and which are hook-required under `Minimal`) are documented in
+[`SERVER-VERIFICATION.md` §3.4](./SERVER-VERIFICATION.md#34-hook-required-evidence-encodings-raw).
+
 ---
 
 ## Wave 1 — core providers
@@ -84,14 +93,32 @@ cryptographically (a provider with no registered hook yields
 Dynamic QR + TOTP. Proves presence by requiring the prover to scan a QR whose
 payload carries a fresh TOTP token bound to the challenge nonce.
 
-- **Source**: none — pure software. The scan arrives via
-  `challenge.metadata["qrPayload"]` (a JSON string).
+- **Source**: none — pure software. Hand the scanned JSON string to
+  `QrPresenceProvider::with_scanned_payload(scanned)` (preferred: the proof
+  travels in `evidence.raw`, the challenge is not mutated, so
+  `ServerVerifier`'s exact-challenge check passes). The legacy
+  `challenge.metadata["qrPayload"]` is still read for backward compatibility,
+  but it mutates the challenge and is rejected by `ServerVerifier`.
 - **Config (builder)**: `new(secret: Vec<u8>)`; `.digits` `6`, `.step_seconds`
-  `30`, `.window` `1`, `.issuer` `None`, `.now_ms` `None`.
+  `30`, `.window` `1`, `.issuer` `None`, `.with_scanned_payload(..)`,
+  `.now_ms` `None`.
+- **Proof material (`raw`, hook-required)**: `qr_v` (`1`), `qr_challenge_id`,
+  `qr_nonce`, `qr_totp`, `qr_issued_at`, optional `qr_issuer`. Written whenever
+  the scan parses, even if it is rejected, so the server can reproduce the
+  failure.
 - **Confidence**: `1.0` on a valid challenge-response scan; `0.0` otherwise.
-- **Anti-spoof**: `replay_detected: Some(true)` on nonce/id mismatch, future
-  `issued_at`, scan age > `MAX_SCAN_AGE_MS` (60 s), or invalid TOTP. On success:
-  `replay_detected: Some(false)`, `timestamp_delta_ms: Some(scan_age_ms)`.
+- **Anti-spoof**: `replay_detected: Some(true)` on nonce/id mismatch,
+  unsupported payload version, future `issued_at`, scan age > `MAX_SCAN_AGE_MS`
+  (60 s), or invalid TOTP. On success: `replay_detected: Some(false)`,
+  `timestamp_delta_ms: Some(scan_age_ms)`.
+- **Server re-verification**: `QrTotpEvidenceVerifier` (same crate; builder
+  config `secret`, `.digits`/`.step_seconds`/`.window`,
+  `.max_scan_age_ms`, `.now_ms`) re-reads `raw`, re-checks the challenge
+  id/nonce binding, scan age, freshness against the verifier clock, and the
+  TOTP at `evidence.collected_at`. Register with
+  `ServerVerifier::with_evidence_verifier(Arc::new(QrTotpEvidenceVerifier::new(secret)))`.
+  The TOTP is time-bound, not challenge-bound — see
+  [`SERVER-VERIFICATION.md` §3.4.1](./SERVER-VERIFICATION.md#341-qr-dynamic-scanned-qr-proof-in-evidenceraw).
 
 ### `gnss` — `kairotopos-provider-gnss`
 
@@ -342,6 +369,20 @@ devices.
   distinct trusted witnesses produce a valid, fresh, nonce-bound proof.
 - **Anti-spoof**: `replay_detected: Some(true)` when any proof was stale or
   failed signature verification; per-reason counters in `raw`.
+- **Proof material (`raw`, hook-required)**: `proofs` — a JSON array of the
+  counted (valid) proofs, one per distinct trusted witness key:
+  `{ witness_device_id, witness_public_key: <64 hex>, signature: <128 hex>, t_ms }`.
+  Encode/decode with `encode_raw_proofs` / `decode_raw_proofs`; the decoder is
+  bounded to `MAX_RAW_PROOFS` (256) entries. Rejected and duplicate proofs are
+  only counted, never stored. (The witness device id and public key are stable
+  identifiers — see [`PRIVACY.md`](./PRIVACY.md).)
+- **Server re-verification**: `P2pWitnessEvidenceVerifier` (same crate;
+  `P2pWitnessEvidenceConfig { trusted_witnesses, threshold_k,
+  max_proof_age_ms, max_future_skew_ms }`, `.with_now_ms`) re-verifies every
+  proof's Ed25519 signature over the challenge nonce, the trust list,
+  freshness, dedupe by witness key, and the quorum. Client-asserted counters
+  are ignored. Register with
+  `ServerVerifier::with_evidence_verifier(Arc::new(P2pWitnessEvidenceVerifier::new(config)))`.
 
 ### `tee-attest` — `kairotopos-provider-tee-attest`
 

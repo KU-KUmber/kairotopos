@@ -1,34 +1,38 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20 (day 2). Everything is pushed to `main`; release tag `v0.1.0`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main`; releases `v0.1.0` and `v0.1.1`.
 
-## State — 713 tests green
+## State — 762 tests green
 
 - Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (713 passed) · `cargo build --workspace --release` ✓. CI green.
-- 25 crates: 18 providers + core, geo, totp, attestation, camara, verifier, ffi.
-- Committed Swift/Kotlin bindings (uniffi 0.33), `CHANGELOG.md`, `docs/RELEASE.md`.
+  `cargo test --workspace` ✓ (762 passed, 98 suites, 1 ignored) ·
+  `cargo build --workspace --release` ✓ · CI green.
+- 25 library crates (18 providers + core, geo, totp, attestation, camara, verifier, ffi)
+  + `examples/quickstart` (`kairotopos-examples`) = 26 workspace members.
+- Committed Swift/Kotlin bindings (uniffi 0.33), `CHANGELOG.md`, `docs/RELEASE.md`,
+  `docs/QUICKSTART.md`, `docs/REPORT.ru.md`.
 
-## Done — research P0 (all) + P1 (all) + validation rounds
+## Done — research P0 (all) + P1 (all) + validation + releases
 
-- P0-1..P0-8 all closed.
-- P1-1/1a/1b/1c secure-ranging · P1-3 GNSS hardening · P1-4 CAMARA adapter ·
-  P1-5 attestation breadth (RSA chain, RS256, revocation/rotation, EAT/EAR, JWKS rotation,
-  DeviceCheck receipt seam) · P1-6 CV/PAD · P1-7 FFI (uniffi 0.33 + 8 bridges) ·
-  P1-8 privacy pass · P1-10 proptest/fuzz · P1-9 evaluated → deferred.
-- **P1-2 BLE Channel Sounding**: provider-side contract —
-  `BleSource::channel_sounding -> ChannelSoundingMeasurement { distance_m, authenticated }`,
-  `BleRangingSecurity::ChannelSounding` restored; `distance_bounded = Some(true)` + full
-  confidence only for a valid authenticated measurement, otherwise fail-closed 0.45.
-  Native `BLE_CS` driver + UniFFI callback remain (FFI maps ChannelSounding fail-closed).
-- Validation fixes: BLE/WiFi `distance_bounded` honesty (per-measurement `WifiRange`),
-  CAMARA OAuth percent-encoding + single-flight, X.509 validity + basicConstraints/keyUsage,
-  **privacy `Minimal` default-deny allowlist** (gobal coordinate names; name-only safe list
-  documented), JWKS rate-limit no stale snapshot.
+- P0-1..P0-8 all closed; P1-1..P1-10 all done (P1-9 evaluated → deferred).
+- v0.1.0: full provider suite, stateful `ServerVerifier`, attestation crate, CAMARA,
+  FFI + bindings, privacy pass, JCS v2, etc.
+- v0.1.1 (post-release):
+  - **qr-dynamic** real server-side re-verification: `QrPresenceProvider::with_scanned_payload`
+    (scan is evidence-side, challenge not mutated), `qr_*` proof fields in `evidence.raw`,
+    `QrTotpEvidenceVerifier`.
+  - **p2p-witness** real server-side re-verification: counted proofs in
+    `evidence.raw["proofs"]`, `P2pWitnessEvidenceVerifier` (Ed25519 over challenge nonce,
+    freshness, dedupe, quorum; client counts ignored).
+  - **NFC SDM privacy fix**: `uid_hex` kept under `Minimal` only when `sdm_mac` is present.
+  - **Quickstart**: `examples/quickstart` (`cargo run -p kairotopos-examples`) +
+    `docs/QUICKSTART.md`; **onboarding report** `docs/REPORT.ru.md`.
+  - `hooks.rs` keeps only fail-closed `TeeAttestEvidenceVerifier` / `NfcSdmEvidenceVerifier`
+    placeholders; real `SdmVerifier` / `AppAttestVerifier` / `PlayIntegrityVerifier` are injected.
 
 ## Remaining / deferred (non-Rust / online)
 
-- Native BLE Channel Sounding driver + UniFFI callback.
+- Native BLE Channel Sounding driver + UniFFI callback (provider-side contract exists).
 - Operator-side transports: HTTP clients for JWKS / Apple attestationData, offline PKCS#7
   receipt parsing (traits/seams exist in `crates/attestation` and `crates/camara`).
 - P1-9 H3-ZK prototype — deferred per `docs/H3-ZK.md`.

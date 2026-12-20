@@ -26,10 +26,11 @@ members = [
     "crates/camara",
     "crates/verifier",
     "crates/ffi",
+    "examples/quickstart",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.87"
 license = "MIT"
@@ -53,6 +54,8 @@ kairotopos-core = { path = "crates/core" }
 kairotopos-geo = { path = "crates/geo" }
 kairotopos-totp = { path = "crates/totp" }
 kairotopos-provider-zk-location = { path = "crates/provider-zk-location" }
+kairotopos-provider-gnss = { path = "crates/provider-gnss" }
+kairotopos-verifier = { path = "crates/verifier" }
 
 [profile.release]
 lto = true

@@ -19,10 +19,12 @@ assembly), and the provider crates listed below.
 > **Status note.** The `RESEARCH.md` §6.15 snapshot ("GNSS/zk evidence may contain
 > coordinates … Wi-Fi BSSIDs") is **already stale**: a pass over the current
 > providers shows `gnss`, `ble`, `wifi`, `imu`, `baro`, `ambient`, `biometric`,
-> `vlc`, `qr-dynamic` all emit `raw: None` (or boolean-only flags), and `cv`
-> deliberately does **not** copy the face embedding (`provider-cv/src/lib.rs:826`).
-> What still leaks is a small, precise set (§1). This document targets exactly
-> that residue.
+> `vlc` all emit `raw: None` (or boolean-only flags), and `cv` deliberately does
+> **not** copy the face embedding (`provider-cv/src/lib.rs:826`). The
+> server-re-verifiable `qr-dynamic` and `p2p-witness` providers now emit
+> hook-required proof material into `raw` (§1); it is kept in `Minimal` on
+> purpose and shipped in the signed payload. What still leaks is a small,
+> precise set (§1). This document targets exactly that residue.
 
 ---
 
@@ -30,9 +32,10 @@ assembly), and the provider crates listed below.
 
 | Provider | `raw` contents | Sensitive? |
 | --- | --- | --- |
-| `gnss`, `ble`, `wifi`, `imu`, `baro`, `ambient`, `biometric`, `vlc`, `qr-dynamic` | `None` (wifi: boolean flags only) | **No** — nothing to redact |
+| `gnss`, `ble`, `wifi`, `imu`, `baro`, `ambient`, `biometric`, `vlc` | `None` (wifi: boolean flags only) | **No** — nothing to redact |
+| `qr-dynamic` | `qr_v`, `qr_challenge_id`, `qr_nonce`, `qr_totp`, `qr_issued_at`, optional `qr_issuer` | **No PII** — scanned-QR proof material; **hook-required** (kept in `Minimal`; see below) |
 | `zk-location` | `scheme`, `proof`, `vk_id`, `nonce_hash`, `polygon_hash` | **No coordinates** — already proof-only (the model to emulate) |
-| `p2p-witness` | **counts only** (`threshold_k`, `peers_discovered`, `valid_proofs`, `rejected_*`) | **No** — already summary-only |
+| `p2p-witness` | counts (`threshold_k`, `peers_discovered`, `valid_proofs`, `rejected_*`) + **`proofs`**: counted witness proofs `{ witness_device_id, witness_public_key, signature, t_ms }` | **Stable identifiers** — witness device ids + Ed25519 public keys; **hook-required** (kept in `Minimal` because the server re-verifies the signatures) |
 | `cv` | `liveness_score`, `captured_at_ms`, `bbox`, `embedding_len`, `cosine_similarity`, `vps_map_id` | Low (no embedding) — `bbox`/scores are biometric-adjacent |
 | `ultrasonic` | `sample_count`, `snr_db`, `band_power`, `crc_valid`, `frame_offset_samples`, `decoded_nonce` | Low (`decoded_nonce` echoes the challenge nonce) |
 | `cellular` | `serving_cell_id`, `serving_lac_tac`, `timing_advance`, `ta_distance_m`, `signal_dbm` | **Yes** — cell identity ⇒ coarse location |
@@ -43,6 +46,11 @@ assembly), and the provider crates listed below.
 
 **The residue to fix:** `source_ip`, `asn`, `serving_cell_id`/`serving_lac_tac`,
 `uid_hex`, `peer_id`, `key_id`, `assertion`, plus (low) `bbox` and CV scores.
+The newer `p2p-witness` `proofs` list also carries stable witness device ids and
+public keys; it is not droppable while the server hook re-checks the quorum,
+so it is classified hook-required and disclosed here (a truncated list would
+make the proof unverifiable). The `qr_*` fields are short-lived proof material
+with no PII.
 
 ---
 
@@ -82,10 +90,12 @@ A pure transform over `PresenceEvidence.raw` keyed by `(provider_id, field)`:
 | `source_ip` | drop | drop | keep | full IP = PII; the server sees the IP from the TCP connection anyway |
 | `asn` | drop | keep | keep | coarse (ISP-level) |
 | `serving_cell_id`, `serving_lac_tac` | drop | drop | keep | cell identity ⇒ coarse location; no server hook verifies it |
-| `uid_hex`, `peer_id` | drop | drop | keep | stable identifiers; no hook needs them (until SDM hook is wired) |
+| `uid_hex`, `peer_id` | drop (`uid_hex` is kept when `sdm_mac` is present) | drop | keep | stable identifiers; `SdmVerifier` needs `uid_hex` together with the MAC |
 | `key_id`, `assertion` | **keep** | keep | keep | hook-required (attestation verification needs them) |
 | `proof`, `scheme`, `vk_id`, `nonce_hash`, `polygon_hash` | **keep** | keep | keep | hook-required (ZK proof) |
-| `sdm_mac`, `read_counter` (+`uid_hex` **if** SDM hook wired) | **keep** | keep | keep | hook-required (SDM MAC covers UID‖counter) |
+| `sdm_mac`, `read_counter`, `sdm_key_no` (+ `uid_hex` **only when `sdm_mac` is present**) | **keep** | keep | keep | hook-required (SDM MAC covers UID‖counter) |
+| `qr_v`, `qr_challenge_id`, `qr_nonce`, `qr_totp`, `qr_issued_at`, `qr_issuer` | **keep** | keep | keep | hook-required (`QrTotpEvidenceVerifier` re-checks binding, age, TOTP) |
+| `proofs` (p2p-witness) | **keep** | keep | keep | hook-required (`P2pWitnessEvidenceVerifier` re-checks witness signatures/quorum) |
 | `bbox`, `liveness_score`, `cosine_similarity`, `vps_map_id` | drop | keep | keep | biometric-adjacent; no hook |
 | counts, booleans, distances, `snr_db`, `rtt_*`, `timing_advance` | keep | keep | keep | non-identifying summary |
 | any unknown / unclassified field | **drop** | keep | keep | **default-deny** under `Minimal` |
@@ -110,6 +120,9 @@ Even in `Minimal`, the payload still carries: `provider_id`, `EvidenceKind`,
 booleans, the hook-required crypto material, and summary counts/booleans. This
 is the audit floor — enough for the server to re-verify and re-evaluate, and for
 a third party to see *which* factors contributed, without PII.
+The QR scan proof (`qr_*`) and the counted witness proofs (`proofs`) are part
+of this hook-required material: the server cannot re-check them if they are
+redacted.
 
 ---
 
@@ -175,6 +188,9 @@ redaction only filters `raw`, `confidence` and the decision are unaffected.
 - `redaction_preserves_confidence_and_decision`
 - `signed_payload_after_redaction_contains_no_pii` (scan canonical JSON)
 - `server_reverifies_zk_and_tee_after_minimal_redaction` (hooks still `Pass`)
+- `minimal_keeps_qr_and_p2p_hook_required_material` (the `qr_*` fields and
+  `p2p-witness` `proofs` survive `Minimal`; the QR/P2P verifier tests also
+  re-verify minimally-redacted evidence and expect `Pass`)
 - `field_action_table_has_no_unclassified_provider_fields` (every `raw.insert` key is classified)
 
 ### 4.4 Ordering with the server
@@ -196,8 +212,12 @@ policy, because only non-hook fields were dropped.
 2. **Hook-required crypto material still ships.** `zk` proof, `tee-attest`
    `assertion`+`key_id`, and (once wired) `nfc` `sdm_mac`+`uid` must remain for
    server re-verification, so a third-party recipient of the payload still sees
-   those. Only `zk-location` gives a genuine "coordinate never leaves the device"
-   guarantee; attestation/NFC inherently bind to stable key/tag identifiers.
+   those. `qr-dynamic` now always ships the short-lived scanned proof
+   (`qr_*`: challenge id/nonce, TOTP token, issuance time, optional issuer) and
+   `p2p-witness` ships the counted witness proofs `proofs`, including witness
+   device ids and Ed25519 public keys. Only `zk-location` gives a genuine
+   "coordinate never leaves the device" guarantee; attestation/NFC and witness
+   proofs inherently bind to stable key/tag/witness identifiers.
 3. **Privacy ≠ anonymity.** `subject`, `key_id`, `challenge_id`, `collected_at`,
    and the challenge binding remain, and identify *which subject* proved presence.
 4. **The server still sees the IP at the transport layer** regardless of `raw`

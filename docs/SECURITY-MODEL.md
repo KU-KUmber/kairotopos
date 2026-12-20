@@ -133,10 +133,10 @@ Concrete status today:
 | Provider | Hook status | Server re-check |
 | --- | --- | --- |
 | `zk-location` | **Wired** (application injects `ZkLocationVerifier`). | Re-checks the Groth16 proof against the polygon + nonce binding. |
-| `tee-attest` | Stub → `Fail` (P0-2). | Not yet; the assertion is an unverified blob. |
-| `nfc` | Stub → `Fail` (P0-6). | Not yet; no NTAG 424 DNA AES-CMAC check. |
-| `p2p-witness` | Stub → `Fail` (P0-7). | Not yet; witness signatures not re-checked. |
-| `qr-dynamic` | Stub → `Fail` (optional). | Not yet; no server-side TOTP re-check. |
+| `tee-attest` | Real `AppAttestVerifier` / `PlayIntegrityVerifier` (`kairotopos-attestation`) must be injected; `hooks.rs` keeps a fail-closed placeholder. | X.509 chain + nonce/payload binding + assertion/JWS signature + counter (+ DeviceCheck). |
+| `nfc` | Real `SdmVerifier` (`provider-nfc`) must be injected; `hooks.rs` keeps a fail-closed placeholder. | NTAG 424 DNA SDM AES-CMAC over PICCData (UID ‖ read counter). |
+| `p2p-witness` | **Wired** (application injects `P2pWitnessEvidenceVerifier`). | Re-checks Ed25519 witness signatures over the challenge nonce, freshness, dedupe, quorum; client counts ignored. |
+| `qr-dynamic` | **Wired** (application injects `QrTotpEvidenceVerifier`). | Re-checks challenge/nonce binding, scan age and TOTP from `evidence.raw`. |
 | all others (gnss, ble, wifi, uwb, cellular, ip-net, ultrasonic, vlc, cv, imu, baro, ambient, biometric) | **No hook** → `NotApplicable`. | **Never re-verified** — admitted as client hints. |
 
 **The critical rule.** `NotApplicable` evidence carries the **client's own
@@ -145,15 +145,16 @@ independently derive it. Therefore a server policy **must never accept on
 self-asserted evidence alone**. The only mechanisms enforcing this are (a) the
 low confidence ceilings on self-asserted providers (§3.3), which keep them below
 the default `0.5` accept threshold, and (b) policy authoring that always fuses a
-self-asserted provider with a server-re-verifiable one (zk-location today;
-tee-attest / nfc / p2p-witness when their hooks land). This is a *policy-level*
-guarantee, not a hard code gate — treat it as such.
+self-asserted provider with a server-re-verifiable one (zk-location, qr-dynamic
+and p2p-witness verifiers are real and injected; tee-attest and nfc verifiers
+exist and are wired when injected). This is a *policy-level* guarantee, not a
+hard code gate — treat it as such.
 
 ### 3.2 Self-asserted vs hardware-rooted evidence
 
 | Class | Examples | Server can re-verify? | Meaning today |
 | --- | --- | --- | --- |
-| **Server-re-verifiable (cryptographic)** | zk-location Groth16 proof; (planned) App Attest/Play Integrity assertion, NTAG 424 DNA SDM MAC, witness Ed25519 signatures, TOTP | Yes (when a hook is registered) | Can be the basis of an accept. |
+| **Server-re-verifiable (cryptographic)** | zk-location Groth16 proof; App Attest/Play Integrity assertion; NTAG 424 DNA SDM MAC; witness Ed25519 signatures; QR TOTP | Yes (when a hook is registered) | Can be the basis of an accept. |
 | **Self-asserted** | GNSS coordinates + `is_mocked`, RSSI/BSSID/cell/IP observations, IMU/baro/ambient readings, CV face match + liveness, biometric `success`, UWB distance/token, ultrasonic/VLC code reception | **No** | Untrusted client hints; corroboration only, never the sole basis of an accept. |
 
 Two things make a signal *self-asserted*: it is produced by the untrusted client,
@@ -260,20 +261,28 @@ Kairotopos **does not**, in its current form, promise any of the following:
 1. **Truthfulness of the location.** The prover may invent any coordinate /
    point inside the geofence. ZK hides the coordinate; it does not make it
    honest.
-2. **Relay resistance.** No provider performs distance bounding; challenge-response
-   over BLE/NFC/QR/ultrasonic/VLC is relayable.
-3. **Hardware-rooted identity.** The signing key is software-held until P0-2
-   binds it to a hardware attestation.
-4. **Server verification of most evidence.** Only zk-location has a live
-   re-verification hook; TEE/NFC/p2p-witness/QR hooks are stubs that fail closed,
-   and every passive sensor is an untrusted client hint.
+2. **Relay resistance by default.** Only provisioned-STS UWB, BLE Channel
+   Sounding and authenticated Wi-Fi ranging modes claim `distance_bounded` — and
+   that claim is client-asserted unless the payload is backed by a hardware-attested
+   key. BLE GATT / NFC / QR / ultrasonic / VLC challenge-response is relayable.
+3. **Hardware-rooted identity.** The Ed25519 signing key is software-held unless
+   the deployment binds it to hardware attestation (P0-2): the verifiers exist in
+   `kairotopos-attestation` (App Attest, Play Integrity, Android Key Attestation
+   path) but client-side key binding and wiring are operator work.
+4. **Server verification of every factor.** Real re-verification hooks exist for
+   zk-location, qr-dynamic, p2p-witness, nfc (`SdmVerifier`) and tee-attest
+   (`AppAttestVerifier` / `PlayIntegrityVerifier`), but they must be injected into
+   `ServerVerifier`; without a hook the evidence is an untrusted client hint (zeroed
+   fail-closed by default), and every passive sensor stays a client hint.
 5. **Independence of witnesses.** p2p-witness does not prevent collusion or Sybil.
 6. **Certified PAD / injection detection.** CV "liveness" is not ISO/IEC 30107-3
    tested.
-7. **Cross-language canonicalization.** The signature is over `serde_json`
-   serialization, not RFC 8785 JCS/COSE yet (P0-3); a non-Rust verifier cannot
-   currently be relied on to reproduce the bytes.
-8. **A privacy guarantee.** Only the zk-location factor hides the coordinate.
+7. **Full standards envelope.** Signatures are over RFC 8785 JCS (schema v2) with
+   cross-language vectors, but no COSE/CWT envelope or formal EAT conformance is
+   claimed; `EAT/EAR` is a mapping only.
+8. **A privacy guarantee.** zk-location hides the coordinate and `Minimal`
+   redaction is default-deny, but redaction is client-cooperative (a modified
+   client can re-insert PII) and the server still sees the transport IP.
 
 **If a policy must rely on any of the above, Kairotopos is the wrong tool until
 the corresponding P0/P1 item is implemented.**

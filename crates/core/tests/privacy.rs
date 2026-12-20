@@ -123,6 +123,36 @@ fn minimal_keeps_summary_counts_and_booleans() {
 }
 
 #[test]
+fn minimal_keeps_qr_and_p2p_hook_required_material() {
+    // The QR scan proof and the counted witness proofs are exactly what the
+    // server re-verifies, so Minimal must keep them (unlike the counts, which
+    // are only summaries).
+    let qr = evidence(
+        "qr-dynamic",
+        raw(&[
+            ("qr_v", Value::from(1)),
+            ("qr_challenge_id", Value::from("c-1")),
+            ("qr_nonce", Value::from("nonce-0123456789")),
+            ("qr_totp", Value::from("123456")),
+            ("qr_issued_at", Value::from(1_700_000_000_000u64)),
+            ("qr_issuer", Value::from("kiosk-7")),
+        ]),
+    );
+    let p2p = evidence(
+        "p2p-witness",
+        raw(&[
+            ("threshold_k", Value::from(2)),
+            ("proofs", Value::Array(vec![Value::from("proof")])),
+        ]),
+    );
+
+    let qr_redacted = redact_evidence(&qr, PrivacyProfile::Minimal);
+    assert_eq!(qr_redacted.raw, qr.raw);
+    let p2p_redacted = redact_evidence(&p2p, PrivacyProfile::Minimal);
+    assert_eq!(p2p_redacted.raw, p2p.raw);
+}
+
+#[test]
 fn standard_keeps_asn_and_scores_drops_precise_identifiers() {
     let ip = evidence(
         "ip-net",
@@ -329,6 +359,13 @@ fn field_action_table_has_no_unclassified_provider_fields() {
         ("nfc", "sdm_mac"),
         ("nfc", "read_counter"),
         ("nfc", "sdm_key_no"),
+        ("qr-dynamic", "qr_totp"),
+        ("qr-dynamic", "qr_issued_at"),
+        ("qr-dynamic", "qr_issuer"),
+        ("qr-dynamic", "qr_v"),
+        ("qr-dynamic", "qr_challenge_id"),
+        ("qr-dynamic", "qr_nonce"),
+        ("p2p-witness", "proofs"),
     ];
     for (provider, field) in sensitive {
         assert_eq!(
@@ -360,6 +397,13 @@ fn is_hook_required(provider: &str, field: &str) -> bool {
             | ("nfc", "sdm_mac")
             | ("nfc", "read_counter")
             | ("nfc", "sdm_key_no")
+            | ("qr-dynamic", "qr_totp")
+            | ("qr-dynamic", "qr_issued_at")
+            | ("qr-dynamic", "qr_issuer")
+            | ("qr-dynamic", "qr_v")
+            | ("qr-dynamic", "qr_challenge_id")
+            | ("qr-dynamic", "qr_nonce")
+            | ("p2p-witness", "proofs")
     )
 }
 
@@ -504,4 +548,35 @@ fn redact_contributions_skips_none_evidence() {
         result.contributions[0].skipped_reason.as_deref(),
         Some("skipped")
     );
+}
+
+#[test]
+fn minimal_keeps_nfc_uid_only_when_sdm_mac_is_present() {
+    // The SDM verifier needs the UID (the MAC covers UID || read counter), so
+    // `uid_hex` is kept when the evidence carries an SDM MAC...
+    let with_sdm = evidence(
+        "nfc",
+        raw(&[
+            ("uid_hex", Value::from("04a1b2c3d4e5f6")),
+            ("read_counter", Value::from(7)),
+            ("sdm_key_no", Value::from(1)),
+            ("sdm_mac", Value::from("0011223344556677")),
+        ]),
+    );
+    let redacted = redact_evidence(&with_sdm, PrivacyProfile::Minimal);
+    assert!(kept(&redacted, "uid_hex"));
+    assert!(kept(&redacted, "sdm_mac"));
+    assert!(kept(&redacted, "read_counter"));
+    assert!(kept(&redacted, "sdm_key_no"));
+
+    // ...but without an SDM MAC the UID is still dropped in Minimal/Standard.
+    let plain = evidence("nfc", raw(&[("uid_hex", Value::from("04a1b2c3d4e5f6"))]));
+    assert!(!kept(
+        &redact_evidence(&plain, PrivacyProfile::Minimal),
+        "uid_hex"
+    ));
+    assert!(!kept(
+        &redact_evidence(&plain, PrivacyProfile::Standard),
+        "uid_hex"
+    ));
 }

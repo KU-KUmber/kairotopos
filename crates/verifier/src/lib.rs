@@ -12,10 +12,7 @@ pub mod policy_registry;
 pub mod server;
 pub mod store;
 
-pub use hooks::{
-    NfcSdmEvidenceVerifier, P2pWitnessEvidenceVerifier, QrTotpEvidenceVerifier,
-    TeeAttestEvidenceVerifier,
-};
+pub use hooks::{NfcSdmEvidenceVerifier, TeeAttestEvidenceVerifier};
 pub use issue::{ChallengeIssuer, POLICY_ID_METADATA_KEY};
 pub use policy_registry::PolicyRegistry;
 pub use server::{

@@ -22,6 +22,15 @@ rules), [`docs/ZK-LOCATION.md`](./ZK-LOCATION.md) + the implemented
 > expected `audience`, and it trusts the device-computed `result.decision`. This
 > design is **additive**: it introduces new types and a new `ServerVerifier`
 > without changing the existing `PresencePayloadVerifier` public API (§5).
+>
+> **Implementation status (current).** The stateful [`ServerVerifier`](../crates/verifier/src/server.rs)
+> and the 12-step flow below are implemented. Real evidence hooks exist for
+> `zk-location` (`ZkLocationVerifier`), `nfc` (`SdmVerifier`), `qr-dynamic`
+> (`QrTotpEvidenceVerifier`) and `p2p-witness` (`P2pWitnessEvidenceVerifier`);
+> they live in the provider crates and are injected by the application (see
+> §3.2 and §3.4). `tee-attest` still has a fail-closed
+> `TeeAttestEvidenceVerifier` placeholder in `hooks.rs` (the real
+> `AppAttestVerifier` / `PlayIntegrityVerifier` live in `kairotopos-attestation`).
 
 ---
 
@@ -220,15 +229,15 @@ A `Fail` verdict means: that provider's evidence is dropped (confidence 0) for
 the server's policy evaluation. This is how the server refuses to accept
 evidence it cannot check.
 
-### 3.2 Concrete hooks (MVP + stubs)
+### 3.2 Concrete hooks (implemented + remaining placeholders)
 
 | Provider | Hook | Status / what it does |
 | --- | --- | --- |
-| `zk-location` | `ZkLocationVerifier` adapter | **Wire now.** `provider-zk-location` implements `EvidenceVerifier` (delegates to [`ZkLocationVerifier::verify_evidence`](../crates/provider-zk-location/src/verifier.rs)); server re-checks the Groth16 proof against the polygon + nonce binding. This closes `RESEARCH.md` §6.16. |
-| `tee-attest` | `TeeAttestEvidenceVerifier` | **Stub interface + TODO** (full App Attest / Play Integrity verification is P0-2, `L`). The hook shape and `EvidenceStatus` plumbing exist; the impl is filled later. Until then, `tee-attest` evidence yields `Fail("unverifiable")`, so it cannot satisfy a server policy. |
-| `qr-dynamic` | TOTP re-check | Re-verify the TOTP token server-side **if** the evidence carries it and the server holds the shared secret. Optional; the QR flow's strength is already client-side TOTP + nonce binding. |
-| `nfc` | `NfcSdmEvidenceVerifier` | **Stub + TODO** — real NTAG 424 DNA AES-CMAC (P0-6), server-side key custody. |
-| `p2p-witness` | witness signature re-check | Re-verify each witness Ed25519 signature against enrolled witness keys. |
+| `zk-location` | `ZkLocationVerifier` | **Wired.** `provider-zk-location` implements `EvidenceVerifier` (delegates to [`ZkLocationVerifier::verify_evidence`](../crates/provider-zk-location/src/verifier.rs)); server re-checks the Groth16 proof against the polygon + nonce binding. This closes `RESEARCH.md` §6.16. |
+| `tee-attest` | `TeeAttestEvidenceVerifier` (stub in `hooks.rs`); `AppAttestVerifier` / `PlayIntegrityVerifier` in `kairotopos-attestation` | **Stub placeholder + real verifiers in the attestation crate** (P0-2). The hook shape and `EvidenceStatus` plumbing exist; the `hooks.rs` placeholder yields `Fail("unverifiable")` until the application injects a real verifier, so unwired `tee-attest` evidence cannot satisfy a server policy. |
+| `qr-dynamic` | `QrTotpEvidenceVerifier` | **Implemented** in `kairotopos-provider-qr-dynamic` (re-exported at the crate root). Re-reads the scanned QR proof from `evidence.raw` (`qr_v`, `qr_challenge_id`, `qr_nonce`, `qr_totp`, `qr_issued_at`, `qr_issuer`), binds it to the challenge id/nonce, enforces scan age + freshness against `evidence.collected_at` and the verifier clock, and re-checks the TOTP at `evidence.collected_at` with the server-held shared secret. The client supplies the scan via `QrPresenceProvider::with_scanned_payload`; `challenge.metadata["qrPayload"]` remains only as a legacy path. See §3.4.1. |
+| `nfc` | `SdmVerifier` in `kairotopos-provider-nfc`; `NfcSdmEvidenceVerifier` placeholder in `hooks.rs` | **Implemented in the provider crate** — real NTAG 424 DNA AES-CMAC over `UID ‖ SDM Read Counter` (P0-6), with server-side key custody via `SdmVerifier::with_key`. The `hooks.rs` stub stays as a fail-closed placeholder for deployments that have not injected `SdmVerifier`. |
+| `p2p-witness` | `P2pWitnessEvidenceVerifier` | **Implemented** in `kairotopos-provider-p2p-witness` (re-exported at the crate root). Re-verifies each counted witness proof in `evidence.raw["proofs"]`: Ed25519 signature over the challenge nonce, enrolled trust list, freshness (`max_proof_age_ms`, `max_future_skew_ms`), dedupe by witness key, and quorum `threshold_k`. Client-asserted counts are ignored. See §3.4.2. |
 
 ### 3.3 What is re-verifiable vs. not
 
@@ -243,6 +252,110 @@ evidence it cannot check.
 **Key custody caveat:** hooks need server-side secrets/keys (ZK verifying key per
 `vk_id`, NTAG key, witness public keys, TOTP secret). That is operational
 state, loaded by the operator, never from the client.
+
+### 3.4 Hook-required evidence encodings (`raw`)
+
+The QR and P2P hooks re-verify material the client carries in
+`PresenceEvidence.raw`. Those fields are **hook-required** in
+[`crates/core/src/privacy.rs`](../crates/core/src/privacy.rs) (always kept in
+`Minimal`; see [`docs/PRIVACY.md`](./PRIVACY.md)). Anything else the client
+asserts — `confidence`, `anti_spoof`, and the P2P counters — is advisory and is
+not what the hook decides on.
+
+#### 3.4.1 `qr-dynamic`: scanned QR proof in `evidence.raw`
+
+The QR payload is generated by the display side
+([`QrPresenceProvider::create_challenge_payload`](../crates/provider-qr-dynamic/src/lib.rs))
+and scanned by the prover. The prover feeds the raw JSON string to the provider
+through `QrPresenceProvider::with_scanned_payload(...)`; the provider parses it
+and writes the proof fields into `raw` (it also still reads the legacy
+`challenge.metadata["qrPayload"]`, but that mutates the challenge and is
+rejected by `ServerVerifier`'s exact-challenge check, step 3b). Nothing about
+the scan is placed in the server-issued challenge: the prover must not receive
+the code it is supposed to scan.
+
+| `raw` key | JSON type | Meaning |
+| --- | --- | --- |
+| `qr_v` | number | QR payload schema version (currently `1`) |
+| `qr_challenge_id` | string | challenge id the QR was generated for |
+| `qr_nonce` | string | challenge nonce the QR was generated for |
+| `qr_totp` | string | TOTP token at the QR's `issued_at` |
+| `qr_issued_at` | number | QR generation time, Unix ms |
+| `qr_issuer` | string (optional) | issuer label, present only when configured |
+
+`QrTotpEvidenceVerifier` (config: `secret`, `digits`, `step_seconds`, `window`,
+`max_scan_age_ms`, injectable `now_ms`) re-verifies, in order:
+
+1. `provider_id == "qr-dynamic"`, `kind == Qr`, and `evidence.challenge_id` /
+   `evidence.nonce` equal the challenge;
+2. `qr_v == 1`, `qr_challenge_id` / `qr_nonce` equal the challenge (a scan of
+   another challenge is a cross-challenge replay), and `qr_issuer` is a string
+   when present;
+3. `qr_issued_at <= evidence.collected_at`, scan age
+   `collected_at - qr_issued_at <= max_scan_age_ms` (default 60 s), and
+   `evidence.collected_at` within `[now - max_scan_age_ms, now + ALLOWED_CLOCK_SKEW_MS]`
+   so an old scan cannot be re-dated as a fresh one;
+4. the TOTP is valid for the shared secret at `evidence.collected_at`
+   (`verify_totp` with the configured digits / step / window).
+
+Any failure is `Fail(reason)`; on `Pass` the evidence's provider-computed
+confidence is admitted. The TOTP secret is shared between the display and the
+server and stays server-side. Note the TOTP token is **time-bound, not
+challenge-bound**: the payload's `challenge_id`, `nonce` and `issued_at` are
+not covered by the TOTP, so a client that already holds a currently valid token
+could pair it with crafted binding fields. The re-check still rejects
+recorded/old scans and records for other challenges, and requires a token valid
+at the claimed scan time within the freshness window; a stronger per-challenge
+binding would require deriving the TOTP key from the challenge nonce (not done
+here). Physical proximity therefore still rests on the display being local and
+the shared secret staying server-side.
+
+#### 3.4.2 `p2p-witness`: counted witness proofs in `evidence.raw["proofs"]`
+
+The client provider persists the **counted (valid) proofs** — one per distinct
+trusted witness key it accepted, in acceptance order — as `raw["proofs"]`:
+
+```json
+[
+  {
+    "witness_device_id": "witness-a",
+    "witness_public_key": "<64 lowercase hex chars: 32-byte Ed25519 key>",
+    "signature": "<128 lowercase hex chars: 64-byte Ed25519 signature>",
+    "t_ms": 1700000000000
+  }
+]
+```
+
+The signature is an Ed25519 signature over
+[`witness_signing_message(witness_device_id, challenge_nonce, t_ms)`](../crates/provider-p2p-witness/src/lib.rs)
+(domain-separated, length-prefixed). The provider never stores proofs that
+failed classification: rejected (untrusted / stale / future / bad signature)
+and duplicate proofs stay only in the counters. Decode/encode helpers are
+`encode_raw_proofs` / `decode_raw_proofs`; the decoder is bounded to
+`MAX_RAW_PROOFS` (256) entries so a hostile payload cannot force unbounded
+signature work.
+
+`P2pWitnessEvidenceVerifier` (config: `trusted_witnesses`, `threshold_k`,
+`max_proof_age_ms`, `max_future_skew_ms`, injectable `now_ms`) re-verifies, in
+order:
+
+1. `provider_id == "p2p-witness"`, `kind == P2pWitness`, and
+   `evidence.challenge_id` / `evidence.nonce` equal the challenge;
+2. `raw["proofs"]` exists, decodes cleanly, and is bounded;
+3. for every proof: non-empty `witness_device_id`, key enrolled in the trust
+   list, `t_ms` not more than `max_future_skew_ms` in the future and not older
+   than `max_proof_age_ms`, and a valid Ed25519 signature over
+   `challenge.nonce`;
+4. at least `threshold_k` **distinct** trusted witness keys were counted
+   (duplicate keys count once).
+
+Any failure is `Fail(reason)`. The counters (`valid_proofs`, `threshold_k`, …)
+are never consulted for the verdict: a payload that claims `valid_proofs: 9`
+with an empty proof list fails, and a valid proof list passes even if the
+counters are forged low. The trusted keys and quorum policy are operator
+configuration. Witnesses are still self-asserted devices; this hook re-checks
+their signatures, not that they are physically co-located (collusion / Sybil
+remains a policy and trust-list concern).
 
 ---
 
@@ -316,13 +429,15 @@ passing.
 | `issue.rs` | `ChallengeIssuer` |
 | `server.rs` | `ServerVerifier`, `VerifyContext`, `ServerVerificationResult`, `KeyRegistry` + `SingleKeyRegistry` |
 | `policy_registry.rs` | `PolicyRegistry` |
-| `hooks/` | ZK adapter wiring + `TeeAttestEvidenceVerifier`/`NfcSdmEvidenceVerifier`/`p2p` stubs |
+| `hooks.rs` | Fail-closed placeholder stubs only (`TeeAttestEvidenceVerifier`, `NfcSdmEvidenceVerifier`). The real hooks for `zk-location`, `nfc`, `qr-dynamic` and `p2p-witness` live in their provider crates and are injected by the application. |
 
-Dependency note: `kairotopos-verifier` does **not** add `provider-zk-location`
-as a dependency. Instead, `provider-zk-location` implements the core
-`EvidenceVerifier` trait, and the **application** injects
-`Arc::new(ZkLocationVerifier)` into the `ServerVerifier`'s hook map. This keeps
-arkworks out of the verifier crate and avoids a cycle.
+Dependency note: `kairotopos-verifier` does **not** add provider crates as
+dependencies. Instead, each provider crate implements the core
+`EvidenceVerifier` trait, and the **application** injects the verifier into the
+`ServerVerifier`'s hook map, e.g. `Arc::new(ZkLocationVerifier)`,
+`Arc::new(SdmVerifier)`, `Arc::new(QrTotpEvidenceVerifier::new(secret))`, or
+`Arc::new(P2pWitnessEvidenceVerifier::new(config))`. This keeps arkworks out of
+the verifier crate and avoids a dependency cycle.
 
 ### 5.3 `provider-zk-location`
 
@@ -330,7 +445,31 @@ Adds `impl EvidenceVerifier for ZkLocationVerifier` (delegating to
 `verify_evidence`) and a convenience `Arc<dyn EvidenceVerifier>` constructor.
 No other change.
 
-### 5.4 Backward compatibility
+### 5.4 `provider-qr-dynamic` and `provider-p2p-witness`
+
+- **`provider-qr-dynamic`** — adds `QrPresenceProvider::with_scanned_payload`
+  (the legacy `challenge.metadata["qrPayload"]` read remains for backward
+  compatibility), writes the scanned proof into `evidence.raw` under the
+  `qr_*` keys, and adds `QrTotpEvidenceVerifier`
+  (`new(secret)`, `.digits`, `.step_seconds`, `.window`, `.max_scan_age_ms`,
+  `.now_ms`, `verify_evidence`) implementing `EvidenceVerifier`. The
+  `QrTotpEvidenceVerifier` stub is removed from `verifier::hooks` and the
+  verifier crate's re-exports; it is exported from the provider crate root.
+- **`provider-p2p-witness`** — writes the counted (valid) proofs into
+  `evidence.raw["proofs"]` via `encode_raw_proofs` (decoded by
+  `decode_raw_proofs`), and adds `P2pWitnessEvidenceConfig` +
+  `P2pWitnessEvidenceVerifier` (`new(config)`, `from_trusted_keys`,
+  `with_now_ms`, `verify_evidence`) implementing `EvidenceVerifier`. The
+  `P2pWitnessEvidenceVerifier` stub is removed from `verifier::hooks` and the
+  verifier crate's re-exports; it is exported from the provider crate root.
+- Neither addition makes `kairotopos-verifier` depend on a provider crate: the
+  application imports the verifier type from the provider crate and injects it
+  with `ServerVerifier::with_evidence_verifier(Arc::new(...))`.
+- `kairotopos-core::privacy` marks the new fields hook-required (always kept in
+  `Minimal`): `qr_v`, `qr_challenge_id`, `qr_nonce`, `qr_totp`, `qr_issued_at`,
+  `qr_issuer`, and `proofs`.
+
+### 5.5 Backward compatibility
 
 - `PresencePayloadVerifier` and `TotpVerifier` are **unchanged** — existing
   callers, tests, and the README example continue to work (stateless
@@ -353,8 +492,9 @@ No other change.
 | **0 — store** | `ChallengeStore` + `InMemoryChallengeStore` + `ChallengeRecord` + `ChallengeIssuer` | store unit tests green |
 | **1 — server verifier (no hooks)** | `ServerVerifier` with signature → lookup → consume → freshness → audience/subject/action/policy binding → server re-eval → decision; `KeyRegistry`, `PolicyRegistry` | flow tests green |
 | **2 — evidence hooks** | `EvidenceVerifier` in core; wire `ZkLocationVerifier`; TEE/NFC stubs | forged/replayed ZK proof rejected server-side |
+| **2b — QR + P2P hooks** | scanned-QR proof in `evidence.raw` + `QrTotpEvidenceVerifier`; counted witness proofs in `evidence.raw["proofs"]` + `P2pWitnessEvidenceVerifier`; no QR/P2P stubs remain | QR/P2P end-to-end, tampered/replay tests green |
 | **3 — degraded + policy-hash hardening** | `allow_degraded=false` default; `policy_hash` + `Policy` serde | degraded/policy-mismatch tests green |
-| **4 — doc + (later) real hooks** | update README/`PROVIDERS.md`; real TEE attestation (P0-2) + NFC SDM (P0-6) hooks | P0-2/P0-6 |
+| **4 — doc + remaining hooks** | update README/`PROVIDERS.md`; TEE attestation verifiers in `kairotopos-attestation` (P0-2) + NFC SDM `SdmVerifier` in `provider-nfc` (P0-6) — both injected; `hooks.rs` placeholders stay fail-closed | P0-2/P0-6 |
 
 ### 6.2 Named tests
 
@@ -391,7 +531,42 @@ No other change.
 - `rejects_zk_evidence_failing_hook` (forged proof)
 - `rejects_replayed_zk_proof` (nonce rebind)
 - `tee_attest_evidence_is_unverifiable_until_hook_implemented` (stub → `Fail`)
+- `nfc_and_tee_stubs_fail_closed` (the remaining fail-closed placeholders)
 - `unknown_provider_evidence_is_not_applicable`
+
+**`qr-dynamic` hook** (`crates/provider-qr-dynamic/tests/verifier.rs`,
+`crates/verifier/tests/qr_p2p_reverification.rs`):
+- `valid_qr_evidence_passes_server_reverification`
+- `tampered_totp_token_fails`, `wrong_challenge_nonce_in_raw_fails`
+- `replayed_qr_evidence_for_another_challenge_fails`
+- `stale_scan_age_fails`, `future_qr_issued_at_fails`,
+  `evidence_collected_too_long_ago_fails`
+- `missing_or_malformed_raw_fails_closed`, `wrong_provider_kind_or_evidence_binding_fails`
+- `minimal_redaction_keeps_the_qr_proof_and_it_still_passes`
+- `server_accepts_qr_scan_delivered_through_evidence_not_metadata` (no metadata
+  mutation; replay of the same envelope rejected)
+- `server_rejects_qr_scan_with_tampered_totp`,
+  `server_rejects_qr_scan_that_is_too_old`,
+  `server_rejects_qr_scan_scanned_for_another_challenge`
+- `client_added_qr_metadata_still_fails_the_exact_challenge_check`
+
+**`p2p-witness` hook** (`crates/provider-p2p-witness/tests/verifier.rs`,
+`crates/verifier/tests/qr_p2p_reverification.rs`):
+- `valid_provider_evidence_passes_server_reverification`
+- `tampered_signature_fails`, `wrong_nonce_fails`, `untrusted_key_fails`,
+  `stale_proof_fails`, `future_proof_fails_but_clock_skew_is_tolerated`
+- `quorum_not_met_fails`,
+  `duplicate_witness_key_counts_once_and_cannot_reach_quorum`
+- `client_asserted_counts_alone_are_not_trusted`
+- `missing_or_malformed_raw_fails_closed`, `wrong_provider_kind_or_evidence_binding_fails`
+- `config_validation_and_sanitization_fail_closed`
+- `minimal_redaction_keeps_proofs_and_they_still_verify`
+- `server_accepts_p2p_policy_with_reverified_quorum` (replay rejected),
+  `server_accepts_p2p_evidence_after_minimal_redaction`
+- `server_rejects_p2p_evidence_with_tampered_signature`,
+  `server_rejects_p2p_evidence_signed_for_another_nonce`,
+  `server_rejects_p2p_evidence_with_untrusted_witness`,
+  `server_rejects_p2p_evidence_below_its_own_quorum_or_without_proofs`
 
 **Property / regression (tester):**
 - nonce consumption race under load; replay of a captured (still-unexpired)

@@ -127,7 +127,8 @@ fn is_coarse_field(provider_id: &str, field: &str) -> bool {
 }
 
 /// Hook-required cryptographic material: always kept so the server can
-/// re-verify (zk proof, attestation assertion/key, SDM MAC/counter).
+/// re-verify (zk proof, attestation assertion/key, SDM MAC/counter, the scanned
+/// QR payload, the counted p2p witness proofs).
 fn is_hook_required(provider_id: &str, field: &str) -> bool {
     matches!(
         (provider_id, field),
@@ -141,6 +142,13 @@ fn is_hook_required(provider_id: &str, field: &str) -> bool {
             | ("nfc", "sdm_mac")
             | ("nfc", "read_counter")
             | ("nfc", "sdm_key_no")
+            | ("qr-dynamic", "qr_totp")
+            | ("qr-dynamic", "qr_issued_at")
+            | ("qr-dynamic", "qr_issuer")
+            | ("qr-dynamic", "qr_v")
+            | ("qr-dynamic", "qr_challenge_id")
+            | ("qr-dynamic", "qr_nonce")
+            | ("p2p-witness", "proofs")
     )
 }
 
@@ -240,9 +248,15 @@ fn keep_from(profile: PrivacyProfile, minimum: PrivacyProfile) -> FieldAction {
 pub fn redact_evidence(evidence: &PresenceEvidence, profile: PrivacyProfile) -> PresenceEvidence {
     let mut redacted = evidence.clone();
     if let Some(raw) = &evidence.raw {
+        // SDM hook input: when an NFC read carries an SDM MAC, the server's
+        // `SdmVerifier` needs the UID as well (the MAC covers `UID ‖ counter`).
+        // `uid_hex` is precise PII elsewhere, so it is kept only in this case.
+        let sdm_hook_input = evidence.provider_id == "nfc" && raw.contains_key("sdm_mac");
         let mut filtered = BTreeMap::new();
         for (field, value) in raw {
-            if field_action(&evidence.provider_id, field, profile) == FieldAction::Keep {
+            let keep = field_action(&evidence.provider_id, field, profile) == FieldAction::Keep
+                || (sdm_hook_input && field == "uid_hex");
+            if keep {
                 filtered.insert(field.clone(), value.clone());
             }
         }

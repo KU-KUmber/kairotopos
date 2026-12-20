@@ -18,8 +18,8 @@ use kairotopos_provider_zk_location::{
 };
 use kairotopos_verifier::{
     ChallengeIssuer, ChallengeRecord, ChallengeStore, InMemoryChallengeStore, MapKeyRegistry,
-    NfcSdmEvidenceVerifier, P2pWitnessEvidenceVerifier, PolicyRegistry, QrTotpEvidenceVerifier,
-    ServerVerifier, TeeAttestEvidenceVerifier, VerifyContext,
+    NfcSdmEvidenceVerifier, PolicyRegistry, ServerVerifier, TeeAttestEvidenceVerifier,
+    VerifyContext,
 };
 
 const NOW: u64 = 1_800_000_000_000;
@@ -1385,7 +1385,7 @@ fn server_detected_missing_provider_is_degraded_rejection() {
 }
 
 #[test]
-fn nfc_p2p_qr_stubs_fail_closed() {
+fn nfc_and_tee_stubs_fail_closed() {
     let challenge = zk_challenge();
     let base = PresenceEvidence {
         provider_id: String::new(),
@@ -1401,10 +1401,9 @@ fn nfc_p2p_qr_stubs_fail_closed() {
     let cases: Vec<(String, Box<dyn EvidenceVerifier>)> = vec![
         ("nfc".to_string(), Box::new(NfcSdmEvidenceVerifier)),
         (
-            "p2p-witness".to_string(),
-            Box::new(P2pWitnessEvidenceVerifier),
+            "tee-attest".to_string(),
+            Box::new(TeeAttestEvidenceVerifier),
         ),
-        ("qr-dynamic".to_string(), Box::new(QrTotpEvidenceVerifier)),
     ];
     for (id, hook) in cases {
         assert_eq!(hook.provider_id(), id);

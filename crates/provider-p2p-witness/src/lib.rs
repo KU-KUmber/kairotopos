@@ -48,13 +48,26 @@
 //!   enrolled key cannot satisfy a `k > 1` quorum on its own.
 //! * Proofs are never accepted from unenrolled keys, for another nonce, or with
 //!   a timestamp outside the freshness window.
+//!
+//! ## Server-side re-verification
+//!
+//! Counts alone are not verifiable. In addition to the counters, `raw` carries
+//! the **counted (valid) proofs** under [`RAW_PROOFS_KEY`] (`"proofs"`): an
+//! array of `{ witness_device_id, witness_public_key, signature, t_ms }`
+//! objects with the public key and signature hex-encoded (see
+//! [`encode_raw_proofs`] / [`decode_raw_proofs`]). The field is hook-required
+//! in `kairotopos-core` privacy (always kept in `Minimal`). The server
+//! re-checks each proof's Ed25519 signature over the challenge nonce, the
+//! trust list, freshness, dedupe and quorum with
+//! [`P2pWitnessEvidenceVerifier`]; it never trusts the client-asserted counts
+//! on their own.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use kairotopos_core::challenge::{system_time_ms, ALLOWED_CLOCK_SKEW_MS};
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
@@ -63,8 +76,22 @@ use kairotopos_core::types::{
 };
 use kairotopos_core::{Error, Result};
 
+pub mod verifier;
+
+pub use verifier::{P2pWitnessEvidenceConfig, P2pWitnessEvidenceVerifier};
+
 /// Stable provider id referenced by `Rule::provider("p2p-witness")`.
 pub const PROVIDER_ID: &str = "p2p-witness";
+
+/// `PresenceEvidence.raw` key under which the counted (valid) witness proofs
+/// are persisted for server re-verification. Hook-required: always kept in
+/// `Minimal` so [`P2pWitnessEvidenceVerifier`] can re-check the signatures.
+pub const RAW_PROOFS_KEY: &str = "proofs";
+
+/// Maximum number of proofs decoded from `raw["proofs"]`. Bounds the work a
+/// hostile client can force on the server; the provider never emits more
+/// proofs than peers it actually heard from.
+pub const MAX_RAW_PROOFS: usize = 256;
 
 /// Domain-separation prefix of the canonical witness message.
 const WITNESS_MESSAGE_DOMAIN: &[u8] = b"kairotopos.p2p-witness/v1";
@@ -198,6 +225,106 @@ pub fn decode_witness_proof(bytes: &[u8]) -> Result<WitnessProof> {
     }
     serde_json::from_slice(bytes)
         .map_err(|e| Error::Serialization(format!("witness proof decode: {e}")))
+}
+
+/// Encode the counted (valid) proofs as the `raw["proofs"]` value.
+///
+/// The stable encoding is a JSON array of objects
+/// `{ "witness_device_id": String, "witness_public_key": <64 hex chars>,
+/// "signature": <128 hex chars>, "t_ms": <Unix ms> }`: lowercase hex for the
+/// 32-byte Ed25519 public key and the 64-byte signature. Decode it with
+/// [`decode_raw_proofs`].
+pub fn encode_raw_proofs(proofs: &[WitnessProof]) -> Value {
+    Value::Array(
+        proofs
+            .iter()
+            .map(|proof| {
+                json!({
+                    "witness_device_id": proof.witness_device_id.as_str(),
+                    "witness_public_key": hex_encode(&proof.witness_public_key),
+                    "signature": hex_encode(&proof.signature),
+                    "t_ms": proof.t_ms,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Decode `raw["proofs"]` back into [`WitnessProof`]s.
+///
+/// Accepts the encoding produced by [`encode_raw_proofs`] (hex is accepted in
+/// either case on input, emitted lowercase). Fails closed on a non-array, an
+/// array longer than [`MAX_RAW_PROOFS`], a missing/mistyped field, or a key /
+/// signature of the wrong length. Trust and signature verification are the
+/// caller's job (see [`P2pWitnessEvidenceVerifier`]).
+pub fn decode_raw_proofs(value: &Value) -> Result<Vec<WitnessProof>> {
+    let Some(items) = value.as_array() else {
+        return Err(Error::Serialization(
+            "raw proofs must be an array".to_string(),
+        ));
+    };
+    if items.len() > MAX_RAW_PROOFS {
+        return Err(Error::Serialization(format!(
+            "raw proofs array has {} entries, above the {MAX_RAW_PROOFS}-entry limit",
+            items.len()
+        )));
+    }
+    let mut proofs = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            return Err(Error::Serialization(format!(
+                "raw proofs[{index}] must be an object"
+            )));
+        };
+        let witness_device_id = object
+            .get("witness_device_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Error::Serialization(format!(
+                    "raw proofs[{index}] is missing a string witness_device_id"
+                ))
+            })?;
+        let witness_public_key = object
+            .get("witness_public_key")
+            .and_then(Value::as_str)
+            .and_then(hex_decode)
+            .ok_or_else(|| {
+                Error::Serialization(format!(
+                    "raw proofs[{index}] has an invalid witness_public_key"
+                ))
+            })?;
+        if witness_public_key.len() != WITNESS_PUBLIC_KEY_LEN {
+            return Err(Error::Serialization(format!(
+                "raw proofs[{index}] witness_public_key is {} bytes, expected {WITNESS_PUBLIC_KEY_LEN}",
+                witness_public_key.len()
+            )));
+        }
+        let signature = object
+            .get("signature")
+            .and_then(Value::as_str)
+            .and_then(hex_decode)
+            .ok_or_else(|| {
+                Error::Serialization(format!("raw proofs[{index}] has an invalid signature"))
+            })?;
+        if signature.len() != WITNESS_SIGNATURE_LEN {
+            return Err(Error::Serialization(format!(
+                "raw proofs[{index}] signature is {} bytes, expected {WITNESS_SIGNATURE_LEN}",
+                signature.len()
+            )));
+        }
+        let Some(t_ms) = object.get("t_ms").and_then(Value::as_u64) else {
+            return Err(Error::Serialization(format!(
+                "raw proofs[{index}] is missing an unsigned integer t_ms"
+            )));
+        };
+        proofs.push(WitnessProof {
+            witness_device_id: witness_device_id.to_string(),
+            witness_public_key,
+            signature,
+            t_ms,
+        });
+    }
+    Ok(proofs)
 }
 
 /// The peer/network abstraction the native or FFI layer implements.
@@ -514,6 +641,7 @@ impl PresenceProvider for P2pWitnessProvider {
                 ProofVerdict::Valid => {
                     if counted_keys.insert(proof.witness_public_key.clone()) {
                         tally.valid_proofs += 1;
+                        tally.proofs.push(proof);
                     } else {
                         tally.duplicate_proofs += 1;
                     }
@@ -580,6 +708,10 @@ struct Tally {
     rejected_future: usize,
     rejected_bad_signature: usize,
     rejection_reason: Option<&'static str>,
+    /// The counted (valid) proofs: one per distinct trusted witness key, in
+    /// the order they were accepted. Persisted under `raw["proofs"]` so the
+    /// server can re-verify them instead of trusting the counters.
+    proofs: Vec<WitnessProof>,
 }
 
 impl Tally {
@@ -621,9 +753,45 @@ impl Tally {
                 Value::from(u64::try_from(count).unwrap_or(u64::MAX)),
             );
         }
+        raw.insert(RAW_PROOFS_KEY.to_string(), encode_raw_proofs(&self.proofs));
         if let Some(reason) = self.rejection_reason {
             raw.insert("rejection_reason".to_string(), Value::from(reason));
         }
         raw
+    }
+}
+
+/// Lowercase hex encoding for the `raw["proofs"]` fields.
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+/// Hex decoding for the `raw["proofs"]` fields (either case accepted).
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        let hi = hex_value(chunk[0])?;
+        let lo = hex_value(chunk[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }

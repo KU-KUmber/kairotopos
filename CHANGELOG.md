@@ -5,6 +5,42 @@ All notable changes to the Kairotopos project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] — 2026-12-20
+
+Follow-up to 0.1.0: closes the last server-side re-verification gaps, adds a
+runnable quickstart and a Russian onboarding report.
+
+### Added
+
+- **Server-side re-verification for `qr-dynamic`** — `QrPresenceProvider::with_scanned_payload`
+  (the scanned QR payload is now evidence-side; the challenge is never mutated),
+  QR proof material in `evidence.raw` (`qr_v`, `qr_challenge_id`, `qr_nonce`,
+  `qr_totp`, `qr_issued_at`, `qr_issuer` — hook-required in `Minimal`), and
+  `QrTotpEvidenceVerifier` re-checking challenge/nonce binding, scan age and TOTP.
+- **Server-side re-verification for `p2p-witness`** — counted proofs in
+  `evidence.raw["proofs"]` (hex-encoded witness keys/signatures) and
+  `P2pWitnessEvidenceVerifier` (trusted keys, freshness, dedupe, Ed25519 signature
+  over the challenge nonce, quorum); client-asserted counts are ignored.
+- **Quickstart** — runnable `examples/quickstart` (`cargo run -p kairotopos-examples`)
+  + `docs/QUICKSTART.md`; `kairotopos-examples` workspace crate with 4 integration tests.
+- **Onboarding report** — `docs/REPORT.ru.md` (Russian, English summary at the end).
+
+### Fixed
+
+- **NFC SDM / privacy**: `uid_hex` is now kept under `Minimal` **only when** the
+  evidence carries `sdm_mac` (the MAC covers `UID ‖ counter`); otherwise it is
+  still dropped. Previously the `SdmVerifier` hook could not pass after `Minimal`
+  redaction.
+- `hooks.rs` now keeps only the fail-closed `TeeAttestEvidenceVerifier` /
+  `NfcSdmEvidenceVerifier` placeholders; `QrTotpEvidenceVerifier` and
+  `P2pWitnessEvidenceVerifier` are real verifiers exported by their provider crates.
+
+### Changed
+
+- Docs synchronized (`REPORT`, `SECURITY-MODEL`, `RELEASE`, `PRIVACY`, `PROVIDERS`,
+  `SERVER-VERIFICATION`): 762 passing tests (98 suites), 25 library crates +
+  the quickstart example.
+
 ## [0.1.0] — 2026-12-20
 
 Initial release: a multi-factor **Proof of Presence (PoP)** SDK in Rust with
@@ -91,4 +127,5 @@ Research P0 (P0-1…P0-8) is closed; see `docs/RESEARCH.md` §7 and
   [`docs/H3-ZK.md`](docs/H3-ZK.md), [`docs/BINDINGS.md`](docs/BINDINGS.md),
   [`docs/ZK-LOCATION.md`](docs/ZK-LOCATION.md), [`docs/RESEARCH.md`](docs/RESEARCH.md).
 
+[0.1.1]: https://github.com/KU-KUmber/kairotopos/releases/tag/v0.1.1
 [0.1.0]: https://github.com/KU-KUmber/kairotopos/releases/tag/v0.1.0

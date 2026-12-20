@@ -15,3 +15,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 kairotopos-provider-zk-location.workspace = true
+kairotopos-provider-qr-dynamic = { path = "../provider-qr-dynamic" }
+kairotopos-provider-p2p-witness = { path = "../provider-p2p-witness" }
+ed25519-dalek.workspace = true

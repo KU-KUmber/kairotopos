@@ -1,6 +1,6 @@
 # Release checklist
 
-Checklist for cutting a Kairotopos release (current version: `0.1.0`).
+Checklist for cutting a Kairotopos release (current version: `0.1.1`).
 
 ## Pre-release gate
 
@@ -10,8 +10,14 @@ All four must pass before tagging. Run from the workspace root:
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 cargo fmt --all --check                                  # formatting
 cargo clippy --workspace --all-targets -- -D warnings    # lint, warnings denied
-cargo test --workspace                                   # 713 tests at 0.1.0
+cargo test --workspace                                   # 762 tests at 0.1.1
 cargo build --workspace --release                        # release cdylib + rlibs
+```
+
+The runnable quickstart example should also build and run clean:
+
+```bash
+cargo run -p kairotopos-examples
 ```
 
 ## Regenerate bindings
@@ -32,9 +38,9 @@ byte-for-byte.
 
 ## Tag & GitHub release
 
-1. Update [`CHANGELOG.md`](../CHANGELOG.md) (the `[0.1.0]` section) and the
+1. Update [`CHANGELOG.md`](../CHANGELOG.md) (the `[0.1.1]` section) and the
    `README.md` status line if they are stale.
-2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Tag and push: `git tag v0.1.1 && git push origin v0.1.1`.
 3. Create a GitHub release from the tag, pasting the relevant `CHANGELOG.md`
    section as the release notes.
 
@@ -55,11 +61,13 @@ byte-for-byte.
   DeviceCheck `attestationData`, and offline PKCS#7/ASN.1 receipt parsing. The
   traits/seams exist in `crates/attestation` and `crates/camara`; only the HTTP
   implementations are deferred.
-- **p2p-witness** and **qr-dynamic** server-side evidence verifiers remain
-  fail-closed stubs (no signature re-check / server-side TOTP re-check yet).
-  `tee-attest` (`AppAttestVerifier`/`PlayIntegrityVerifier`) and `nfc`
-  (`SdmVerifier`) real verifiers exist and must be injected into the server's
-  hook map; the `hooks.rs` stubs are placeholders.
+- `qr-dynamic` (`QrTotpEvidenceVerifier`) and `p2p-witness`
+  (`P2pWitnessEvidenceVerifier`) now have real server-side verifiers that the
+  application injects into the hook map. `tee-attest` and `nfc` still ship
+  fail-closed `hooks.rs` placeholders (`TeeAttestEvidenceVerifier` /
+  `NfcSdmEvidenceVerifier`); the real verifiers (`AppAttestVerifier` /
+  `PlayIntegrityVerifier`, `SdmVerifier`) exist and must be injected by the
+  operator.
 - **P1-9 H3-based ZK membership** — evaluated and deferred (see
   [`docs/H3-ZK.md`](./H3-ZK.md)).
 - **CV is not a certified PAD** — it is a local face match with a liveness

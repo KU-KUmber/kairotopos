@@ -8,8 +8,9 @@ use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresencePr
 use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence};
 use kairotopos_core::{Error, Result};
 use kairotopos_provider_p2p_witness::{
-    decode_witness_proof, encode_witness_proof, witness_signing_message, P2pWitnessProvider,
-    P2pWitnessProviderConfig, WitnessProof, WitnessSource, MAX_ENCODED_PROOF_BYTES,
+    decode_raw_proofs, decode_witness_proof, encode_raw_proofs, encode_witness_proof,
+    witness_signing_message, P2pWitnessProvider, P2pWitnessProviderConfig, WitnessProof,
+    WitnessSource, MAX_ENCODED_PROOF_BYTES, RAW_PROOFS_KEY,
 };
 
 const NOW_MS: u64 = 1_700_000_000_000;
@@ -790,6 +791,84 @@ fn quorum_counts_only_valid_trusted_proofs() {
         .unwrap()
         .get("rejection_reason")
         .is_none());
+}
+
+#[test]
+fn raw_carries_the_counted_valid_proofs_for_server_reverification() {
+    let trusted = [signing_key(1), signing_key(2)];
+    let rogue = signing_key(9);
+    let source = Arc::new(MockSource::new(vec![
+        Peer::sign("peer-0", "witness-0", &trusted[0], NOW_MS),
+        Peer::sign("peer-1", "witness-1", &trusted[1], NOW_MS),
+        Peer::sign("peer-rogue", "rogue", &rogue, NOW_MS),
+    ]));
+    let provider = build_provider(source, config(&[&trusted[0], &trusted[1]], 2), NOW_MS);
+    let challenge = challenge();
+    let evidence = provider.verify(&challenge).unwrap();
+
+    let raw = evidence.raw.as_ref().unwrap();
+    let proofs_value = raw
+        .get(RAW_PROOFS_KEY)
+        .expect("raw must carry the counted proofs");
+    // Wire encoding is a JSON array; hex key/signature; the rogue proof is not
+    // among the counted (valid, trusted) proofs.
+    let items = proofs_value.as_array().expect("proofs is an array");
+    assert_eq!(items.len(), 2);
+    let proofs = decode_raw_proofs(proofs_value).unwrap();
+    assert_eq!(proofs.len(), 2);
+    assert_eq!(encode_raw_proofs(&proofs), *proofs_value);
+    for proof in &proofs {
+        assert!(proof.has_valid_signature(&challenge.nonce));
+        assert!(trusted
+            .iter()
+            .any(|key| public_key(key) == proof.witness_public_key));
+    }
+    assert_eq!(count(&evidence, "valid_proofs"), 2);
+    assert!(items.iter().all(|item| item["witness_public_key"]
+        .as_str()
+        .is_some_and(|hex| hex.len() == 64)));
+    assert!(items.iter().all(|item| item["signature"]
+        .as_str()
+        .is_some_and(|hex| hex.len() == 128)));
+}
+
+#[test]
+fn raw_proofs_include_only_counted_proofs_when_quorum_is_not_met() {
+    let trusted = [signing_key(1), signing_key(2)];
+    let rogue = signing_key(9);
+    let source = Arc::new(MockSource::new(vec![
+        Peer::sign("peer-valid", "witness-valid", &trusted[0], NOW_MS),
+        Peer::sign("peer-rogue", "rogue", &rogue, NOW_MS),
+    ]));
+    let provider = build_provider(source, config(&[&trusted[0], &trusted[1]], 2), NOW_MS);
+    let challenge = challenge();
+    let evidence = provider.verify(&challenge).unwrap();
+
+    assert_eq!(evidence.confidence, 0.0);
+    assert_eq!(count(&evidence, "valid_proofs"), 1);
+    let raw = evidence.raw.as_ref().unwrap();
+    let proofs = decode_raw_proofs(raw.get(RAW_PROOFS_KEY).unwrap()).unwrap();
+    // One valid trusted proof is enough for the server to reproduce the
+    // "quorum not met" verdict; the untrusted proof is excluded.
+    assert_eq!(proofs.len(), 1);
+    assert_eq!(proofs[0].witness_device_id, "witness-valid");
+    assert!(proofs[0].has_valid_signature(&challenge.nonce));
+}
+
+#[test]
+fn duplicate_witness_key_is_stored_once_in_raw_proofs() {
+    let keys = [signing_key(1), signing_key(2)];
+    let source = Arc::new(MockSource::new(vec![
+        Peer::sign("peer-a", "witness-a", &keys[0], NOW_MS),
+        Peer::sign("peer-b", "witness-b", &keys[0], NOW_MS),
+    ]));
+    let provider = build_provider(source, config(&[&keys[0], &keys[1]], 2), NOW_MS);
+    let evidence = provider.verify(&challenge()).unwrap();
+
+    assert_eq!(count(&evidence, "duplicate_proofs"), 1);
+    let raw = evidence.raw.as_ref().unwrap();
+    let proofs = decode_raw_proofs(raw.get(RAW_PROOFS_KEY).unwrap()).unwrap();
+    assert_eq!(proofs.len(), 1);
 }
 
 #[test]
