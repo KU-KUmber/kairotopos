@@ -721,7 +721,8 @@ provider.rs` + `provider-gnss/src/lib.rs` — контракт и эталон �
 | [`docs/BINDINGS.md`](./BINDINGS.md) | сгенерированные Swift/Kotlin биндинги. |
 | [`docs/RESEARCH.md`](./RESEARCH.md) | технологический ландшафт + приоритизированный список (P0/P1/P2). |
 | [`docs/QUICKSTART.md`](./QUICKSTART.md) | быстрый старт с примерами. |
-| [`HANDOFF.md`](../HANDOFF.md) | чекпойнт сессии (состояние, что сделано/отложено). |
+| [`docs/PUBLISHING.md`](./PUBLISHING.md) | публикация крейтов на crates.io (порядок, лимиты, скрипт). |
+| [`docs/HABR.ru.md`](./HABR.ru.md) | статья-разбор для Хабра на базе этого отчёта. |
 
 ---
 

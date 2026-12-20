@@ -44,10 +44,3 @@ deterministic and unit-testable, while hardware access lives at the edge:
 Post-milestone additions (tracked as P0/P1 in [`docs/RESEARCH.md`](./docs/RESEARCH.md)):
 `attestation` (App Attest + Play Integrity, P0-2), `camara` (CAMARA DLV, P1-4),
 and the 8-bridge `ffi` + generated bindings ([`docs/BINDINGS.md`](./docs/BINDINGS.md)).
-
-## Roles (subagents)
-
-- **planner** — breaks the roadmap into concrete tasks, dependencies and write-scopes.
-- **security** — threat model (STRIDE) + per-provider anti-spoof requirements.
-- **reviewer** — code review of the Rust core.
-- **tester** — test strategy, adversarial cases, property-based/fuzz targets.

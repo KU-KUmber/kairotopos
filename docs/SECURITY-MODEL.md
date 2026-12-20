@@ -338,4 +338,4 @@ load-bearing for this model:
 Internal cross-references: [`RESEARCH.md`](./RESEARCH.md) ·
 [`SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md) ·
 [`ZK-LOCATION.md`](./ZK-LOCATION.md) ·
-[`ARCHITECTURE.md`](./ARCHITECTURE.md).
+[`ARCHITECTURE.md`](../ARCHITECTURE.md).

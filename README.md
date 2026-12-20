@@ -3,6 +3,7 @@
 [![CI](https://github.com/KU-KUmber/kairotopos/actions/workflows/ci.yml/badge.svg)](https://github.com/KU-KUmber/kairotopos/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Rust 1.87+](https://img.shields.io/badge/rust-1.87%2B-orange.svg)](./Cargo.toml)
+[![crates.io](https://img.shields.io/crates/v/kairotopos-core?label=crates.io)](https://crates.io/crates/kairotopos-core)
 [![Release](https://img.shields.io/github/v/release/KU-KUmber/kairotopos?label=release)](https://github.com/KU-KUmber/kairotopos/releases)
 
 Multi-factor **Proof of Presence (PoP)** for the mobile device ecosystem —
@@ -327,6 +328,8 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 - [`docs/RESEARCH.md`](./docs/RESEARCH.md) — technology landscape & action list.
 - [`docs/QUICKSTART.md`](./docs/QUICKSTART.md) — runnable quickstart walkthrough (`examples/quickstart`).
 - [`docs/REPORT.ru.md`](./docs/REPORT.ru.md) — полный обзор-погружение (на русском, с English summary).
+- [`docs/HABR.ru.md`](./docs/HABR.ru.md) — статья-разбор для Хабра (на русском, готова к публикации).
+- [`docs/PUBLISHING.md`](./docs/PUBLISHING.md) — публикация крейтов на crates.io (порядок, лимиты, скрипт).
 
 ## Repository layout
 
@@ -340,6 +343,8 @@ kairotopos/
 │   └── kotlin/
 ├── docs/                 # design & reference docs
 ├── examples/             # runnable quickstart (kairotopos-examples)
+├── scripts/              # gen-bindings, publish-crates
+├── fuzz/                 # cargo-fuzz targets
 └── crates/
     ├── core/                # platform-agnostic kernel
     ├── geo/                 # pure geospatial math
@@ -371,7 +376,10 @@ kairotopos/
 ## Release
 
 Release history lives in [`CHANGELOG.md`](./CHANGELOG.md); the tag/build/publish
-checklist is in [`docs/RELEASE.md`](./docs/RELEASE.md).
+checklist is in [`docs/RELEASE.md`](./docs/RELEASE.md). Library crates are
+published on crates.io under `kairotopos-*` — see
+[`docs/PUBLISHING.md`](./docs/PUBLISHING.md) for the dependency order, rate
+limits and the resumable publish script.
 
 ## Development
 

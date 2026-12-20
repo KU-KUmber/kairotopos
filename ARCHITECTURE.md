@@ -4,7 +4,7 @@ Single source of truth for the **code** of the Kairotopos workspace. This
 document describes how the crates are laid out, what the domain model and trait
 contracts are, how data flows end-to-end, and the rules every provider must
 follow. The *roadmap and build order* live in [`PLANNING.md`](./PLANNING.md);
-team roles and handoff protocol live in [`TEAM.md`](./TEAM.md).
+per-provider details live in [`docs/PROVIDERS.md`](./docs/PROVIDERS.md).
 
 > **Status note.** The workspace contains **25 crates** — 18 providers
 > (`provider-*`), plus `core`, `geo`, `totp`, `attestation`, `camara`,
@@ -272,7 +272,7 @@ server-side contracts:
 `PrivacyProfile` / `FieldAction` and `redact_evidence` / `redact_contributions`
 for limiting what the signed payload leaks (see
 [`docs/PRIVACY.md`](./docs/PRIVACY.md)). The `attestation` crate's
-[`eat`](../crates/attestation/src/eat.rs) module maps verification outcomes to
+[`eat`](./crates/attestation/src/eat.rs) module maps verification outcomes to
 EAT/EAR-shaped claims (see [`docs/ATTESTATION.md`](./docs/ATTESTATION.md)).
 
 ---
