@@ -22,6 +22,7 @@ members = [
     "crates/provider-tee-attest",
     "crates/provider-biometric",
     "crates/provider-zk-location",
+    "crates/attestation",
     "crates/verifier",
     "crates/ffi",
 ]
