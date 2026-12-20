@@ -33,12 +33,18 @@ pub enum CounterError {
 
 /// Server-side storage for App Attest keys and their read counters.
 pub trait AppAttestKeyStore: Send + Sync {
-    fn register(&self, key_id: String, public_key: Vec<u8>, counter: u32);
+    /// Register a new attested key. Fails if `key_id` is already present —
+    /// registration must never silently overwrite an existing key or reset its
+    /// counter.
+    fn register(&self, key_id: String, public_key: Vec<u8>, counter: u32) -> Result<(), String>;
     fn get(&self, key_id: &str) -> Option<AppAttestKey>;
     /// Accept a presented counter, advancing the stored high-water mark.
     ///
     /// Returns the previous counter on success, or [`CounterError`] on an
-    /// unknown key or a non-increasing counter.
+    /// unknown key or a non-increasing counter. The stored counter is a `u32`:
+    /// `u32::MAX` is a valid (terminal) high-water mark, and a presented
+    /// `u32::MAX` is accepted exactly once; anything after that regresses (the
+    /// counter can no longer increase, so the key must be re-attested).
     fn advance_counter(&self, key_id: &str, presented: u32) -> Result<u32, CounterError>;
 }
 
@@ -55,22 +61,37 @@ impl InMemoryAppAttestKeyStore {
 }
 
 impl AppAttestKeyStore for InMemoryAppAttestKeyStore {
-    fn register(&self, key_id: String, public_key: Vec<u8>, counter: u32) {
-        self.keys.lock().unwrap().insert(
+    fn register(&self, key_id: String, public_key: Vec<u8>, counter: u32) -> Result<(), String> {
+        let mut guard = self
+            .keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.contains_key(&key_id) {
+            return Err(format!("key_id {key_id:?} is already registered"));
+        }
+        guard.insert(
             key_id,
             AppAttestKey {
                 public_key,
                 counter,
             },
         );
+        Ok(())
     }
 
     fn get(&self, key_id: &str) -> Option<AppAttestKey> {
-        self.keys.lock().unwrap().get(key_id).cloned()
+        self.keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key_id)
+            .cloned()
     }
 
     fn advance_counter(&self, key_id: &str, presented: u32) -> Result<u32, CounterError> {
-        let mut guard = self.keys.lock().unwrap();
+        let mut guard = self
+            .keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(key) = guard.get_mut(key_id) else {
             return Err(CounterError::UnknownKey);
         };
@@ -88,7 +109,9 @@ impl AppAttestKeyStore for InMemoryAppAttestKeyStore {
 
 /// Pins `key_id → attested public key` (Layer A `key_id` → Layer B key).
 pub trait AttestedKeyRegistry: Send + Sync {
-    fn register(&self, key_id: String, public_key: Vec<u8>);
+    /// Register a `key_id → public key` binding. Fails if `key_id` is already
+    /// bound, so a second registration can never silently re-pin a key.
+    fn register(&self, key_id: String, public_key: Vec<u8>) -> Result<(), String>;
     fn get(&self, key_id: &str) -> Option<Vec<u8>>;
 }
 
@@ -105,11 +128,23 @@ impl InMemoryAttestedKeyRegistry {
 }
 
 impl AttestedKeyRegistry for InMemoryAttestedKeyRegistry {
-    fn register(&self, key_id: String, public_key: Vec<u8>) {
-        self.keys.lock().unwrap().insert(key_id, public_key);
+    fn register(&self, key_id: String, public_key: Vec<u8>) -> Result<(), String> {
+        let mut guard = self
+            .keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.contains_key(&key_id) {
+            return Err(format!("key_id {key_id:?} is already registered"));
+        }
+        guard.insert(key_id, public_key);
+        Ok(())
     }
 
     fn get(&self, key_id: &str) -> Option<Vec<u8>> {
-        self.keys.lock().unwrap().get(key_id).cloned()
+        self.keys
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key_id)
+            .cloned()
     }
 }

@@ -37,8 +37,8 @@ pub mod verifier;
 
 pub use appattest::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
-    parse_authenticator_data, verify_assertion_signature, AppAttestAssertion, AppAttestAttestation,
-    AuthenticatorData,
+    parse_authenticator_data, verify_assertion_signature, verify_cert_chain, AppAttestAssertion,
+    AppAttestAttestation, AuthenticatorData,
 };
 pub use keystore::{
     AppAttestKey, AppAttestKeyStore, AttestedKeyRegistry, CounterError, InMemoryAppAttestKeyStore,

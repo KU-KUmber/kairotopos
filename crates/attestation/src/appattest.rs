@@ -22,6 +22,10 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// Apple App Attest nonce extension OID (`1.2.840.113635.100.8.2`).
 const NONCE_OID: &str = "1.2.840.113635.100.8.2";
+/// ECDSA-with-SHA256 signature algorithm OID.
+const ECDSA_SHA256_OID: &str = "1.2.840.10045.4.3.2";
+/// EC public key algorithm OID (id-ecPublicKey).
+const EC_PUBLIC_KEY_OID: &str = "1.2.840.10045.2.1";
 
 /// Parsed `authData` (WebAuthn/App Attest authenticator data).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,10 +161,124 @@ pub fn extract_nonce_extension(cert_der: &[u8]) -> Option<Vec<u8>> {
 
 /// Extract the subject public key from a credential certificate as a SEC1
 /// uncompressed P-256 point (65 bytes).
+///
+/// Rejects any certificate whose subject public key is not an EC P-256 key in
+/// SEC1 uncompressed form, so a non-P256 key can never be registered.
 pub fn extract_public_key(cert_der: &[u8]) -> Result<Vec<u8>, String> {
     let (_, cert) =
         X509Certificate::from_der(cert_der).map_err(|e| format!("certificate DER: {e}"))?;
-    Ok(cert.public_key().subject_public_key.data.to_vec())
+    let spki = cert.public_key();
+    if spki.algorithm.algorithm.to_id_string() != EC_PUBLIC_KEY_OID {
+        return Err(format!(
+            "subject public key algorithm {:?} is not EC P-256",
+            spki.algorithm.algorithm.to_id_string()
+        ));
+    }
+    let point = spki.subject_public_key.data.as_ref();
+    if point.len() != 65 || point[0] != 0x04 {
+        return Err("subject public key is not a SEC1 uncompressed P-256 point".to_string());
+    }
+    // The point must actually be a valid P-256 curve point.
+    if VerifyingKey::from_sec1_bytes(point).is_err() {
+        return Err("subject public key is not a valid P-256 point".to_string());
+    }
+    Ok(point.to_vec())
+}
+
+/// Recursively verify an X.509 chain `x5c` (leaf first) up to a pinned root.
+///
+/// Each certificate's signature is checked against its issuer (the next entry
+/// in `x5c`), and the final entry must either *be* a pinned root or be signed
+/// by one. RSA-signed chain elements are **fail-closed** (not yet implemented),
+/// so a chain containing them is rejected rather than accepted.
+pub fn verify_cert_chain(x5c: &[Vec<u8>], roots: &[Vec<u8>]) -> Result<(), String> {
+    if roots.is_empty() {
+        return Err("no pinned Apple root certificates".to_string());
+    }
+    if x5c.is_empty() {
+        return Err("empty x5c chain".to_string());
+    }
+
+    for window in x5c.windows(2) {
+        verify_cert_signature(&window[0], &window[1])?;
+    }
+
+    let last = x5c.last().expect("non-empty");
+    for root_der in roots {
+        // The final chain cert is anchored if it is byte-identical to a pinned
+        // root, or if it is signed by a pinned root.
+        if last == root_der || verify_cert_signature(last, root_der).is_ok() {
+            return Ok(());
+        }
+    }
+    Err("chain does not anchor to a pinned Apple root".to_string())
+}
+
+/// Verify `child`'s certificate signature using `issuer`'s public key.
+fn verify_cert_signature(child_der: &[u8], issuer_der: &[u8]) -> Result<(), String> {
+    let (_, child) =
+        X509Certificate::from_der(child_der).map_err(|e| format!("chain certificate DER: {e}"))?;
+    let (_, issuer) =
+        X509Certificate::from_der(issuer_der).map_err(|e| format!("chain certificate DER: {e}"))?;
+    // The TBS bytes are the first element inside the outer SEQUENCE.
+    let tbs = tbs_der(child_der)?;
+    let signature = child.signature_value.data.as_ref();
+    let alg = child.signature_algorithm.algorithm.to_id_string();
+    let issuer_alg = issuer.public_key().algorithm.algorithm.to_id_string();
+
+    match (alg.as_str(), issuer_alg.as_str()) {
+        (ECDSA_SHA256_OID, EC_PUBLIC_KEY_OID) => {
+            let public_key = issuer.public_key().subject_public_key.data.as_ref();
+            let verifying_key = VerifyingKey::from_sec1_bytes(public_key)
+                .map_err(|e| format!("issuer EC key: {e}"))?;
+            let signature = Signature::from_der(signature)
+                .map_err(|e| format!("certificate signature DER: {e}"))?;
+            verifying_key
+                .verify(tbs, &signature)
+                .map_err(|e| format!("certificate signature verify: {e}"))
+        }
+        // RSA-SHA256 chain elements (Apple's intermediate/root) are fail-closed
+        // until RSA verification lands; never accept them unverified.
+        ("1.2.840.113549.1.1.11", "1.2.840.113549.1.1.1") => Err(
+            "RSA certificate signature verification is not implemented (fail-closed)".to_string(),
+        ),
+        _ => Err(format!(
+            "unsupported certificate signature algorithm {alg} / key {issuer_alg}"
+        )),
+    }
+}
+
+/// Extract the raw `tbsCertificate` bytes (the first element of the outer
+/// `Certificate ::= SEQUENCE`) for signature verification.
+fn tbs_der(cert_der: &[u8]) -> Result<&[u8], String> {
+    let (seq_content, _) = der_tlv(cert_der, 0x30).ok_or("certificate is not a SEQUENCE")?;
+    let (tbs, _) = der_tlv(seq_content, 0x30).ok_or("tbsCertificate is not a SEQUENCE")?;
+    Ok(tbs)
+}
+
+/// Parse a single DER tag-length-value, returning `(content, offset_after)`.
+fn der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], usize)> {
+    if input.len() < 2 || input[0] != expected_tag {
+        return None;
+    }
+    let first = input[1];
+    let (len, header_len) = if first < 0x80 {
+        (first as usize, 2)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || input.len() < 2 + n {
+            return None;
+        }
+        let mut len = 0usize;
+        for i in 0..n {
+            len = (len << 8) | usize::from(input[2 + i]);
+        }
+        (len, 2 + n)
+    };
+    if input.len() < header_len + len {
+        return None;
+    }
+    Some((&input[header_len..header_len + len], header_len + len))
 }
 
 /// The nonce extension wraps its value in a single inner OCTET STRING; strip it.
@@ -168,6 +286,14 @@ fn inner_octet_string(der: &[u8]) -> Option<Vec<u8>> {
     if der.len() < 2 || der[0] != 0x04 {
         return None;
     }
-    let len = der[1] as usize;
-    der.get(2..2 + len).map(|slice| slice.to_vec())
+    let first = der[1];
+    let (len, offset) = if first < 0x80 {
+        (first as usize, 2)
+    } else if first == 0x81 {
+        (*der.get(2)? as usize, 3)
+    } else {
+        // Long-form length > 255 is unexpected for a 32-byte nonce; reject.
+        return None;
+    };
+    der.get(offset..offset + len).map(|slice| slice.to_vec())
 }

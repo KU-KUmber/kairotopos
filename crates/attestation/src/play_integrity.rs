@@ -96,9 +96,9 @@ pub fn parse_claims(payload: &Value) -> Result<PlayIntegrityClaims, String> {
         .as_str()
         .ok_or("requestDetails.requestPackageName missing")?
         .to_string();
-    let timestamp_ms = payload["timestampMillis"]
+    let timestamp_ms = payload["requestDetails"]["timestampMillis"]
         .as_i64()
-        .ok_or("timestampMillis missing")?;
+        .ok_or("requestDetails.timestampMillis missing")?;
     let app_verdict = payload["appIntegrity"]["appRecognitionVerdict"]
         .as_str()
         .ok_or("appIntegrity.appRecognitionVerdict missing")?

@@ -10,9 +10,14 @@ use kairotopos_attestation::AppAttestKeyStore;
 use kairotopos_attestation::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
     parse_authenticator_data, AppAttestVerifier, CounterError, InMemoryAppAttestKeyStore,
+    StaticTrustAnchors,
 };
+use kairotopos_core::canonicalize_payload;
 use kairotopos_core::evidence::{EvidenceVerdict, EvidenceVerifier};
-use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence};
+use kairotopos_core::types::{
+    EvaluationResult, EvidenceKind, PresenceChallenge, PresenceDecision, PresenceEvidence,
+    PresencePayload, PAYLOAD_SCHEMA,
+};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::SigningKey;
 use p256::SecretKey;
@@ -98,6 +103,24 @@ fn challenge() -> PresenceChallenge {
     }
 }
 
+fn minimal_payload(challenge: &PresenceChallenge) -> PresencePayload {
+    PresencePayload {
+        schema: PAYLOAD_SCHEMA.to_string(),
+        challenge: challenge.clone(),
+        result: EvaluationResult {
+            policy_id: "p".to_string(),
+            decision: PresenceDecision::Accepted,
+            confidence: 0.0,
+            threshold: 0.5,
+            contributions: vec![],
+            degraded: false,
+            reason: String::new(),
+        },
+        issued_at: 0,
+        expires_at: 1,
+    }
+}
+
 fn tee_evidence(assertion: &[u8], key_id: &str) -> PresenceEvidence {
     let mut raw = BTreeMap::new();
     raw.insert("key_id".to_string(), Value::String(key_id.to_string()));
@@ -149,8 +172,8 @@ fn parses_authenticator_data_bytes() {
 fn verifies_assertion_signature_with_attested_key() {
     let (signing_key, public_key) = key_pair();
     let store = Arc::new(InMemoryAppAttestKeyStore::new());
-    store.register("key-1".to_string(), public_key, 0);
-    let verifier = AppAttestVerifier::new(store, RP_ID);
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
 
     let client_data_hash = hash(b"client-data");
     let auth = authenticator_data(1);
@@ -169,8 +192,8 @@ fn verifies_assertion_signature_with_attested_key() {
 fn rejects_assertion_over_different_client_data_hash() {
     let (signing_key, public_key) = key_pair();
     let store = Arc::new(InMemoryAppAttestKeyStore::new());
-    store.register("key-1".to_string(), public_key, 0);
-    let verifier = AppAttestVerifier::new(store, RP_ID);
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
 
     let auth = authenticator_data(1);
     let mut message = auth.clone();
@@ -189,8 +212,9 @@ fn rejects_assertion_over_different_client_data_hash() {
 fn rejects_assertion_with_wrong_rpid_hash() {
     let (signing_key, public_key) = key_pair();
     let store = Arc::new(InMemoryAppAttestKeyStore::new());
-    store.register("key-1".to_string(), public_key, 0);
-    let verifier = AppAttestVerifier::new(store, "other.rp.id");
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier =
+        AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), "other.rp.id");
 
     let client_data_hash = hash(b"client-data");
     let auth = authenticator_data(1); // rpIdHash for RP_ID, not "other.rp.id"
@@ -209,8 +233,8 @@ fn rejects_assertion_with_wrong_rpid_hash() {
 fn rejects_assertion_with_stale_counter() {
     let (signing_key, public_key) = key_pair();
     let store = Arc::new(InMemoryAppAttestKeyStore::new());
-    store.register("key-1".to_string(), public_key, 5);
-    let verifier = AppAttestVerifier::new(store, RP_ID);
+    store.register("key-1".to_string(), public_key, 5).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
     let client_data_hash = hash(b"client-data");
 
     for counter in [5u32, 4, 0] {
@@ -232,7 +256,7 @@ fn rejects_assertion_with_stale_counter() {
 #[test]
 fn counter_regression_marks_key_for_review() {
     let store = InMemoryAppAttestKeyStore::new();
-    store.register("k".to_string(), vec![0x04], 10);
+    store.register("k".to_string(), vec![0x04], 10).unwrap();
     assert_eq!(store.advance_counter("k", 11), Ok(10));
     assert_eq!(
         store.advance_counter("k", 11),
@@ -258,8 +282,8 @@ fn counter_regression_marks_key_for_review() {
 fn tee_attest_evidence_passes_hook_end_to_end() {
     let (signing_key, public_key) = key_pair();
     let store = Arc::new(InMemoryAppAttestKeyStore::new());
-    store.register("key-1".to_string(), public_key, 0);
-    let verifier = AppAttestVerifier::new(store, RP_ID);
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
 
     let challenge = challenge();
     let client_data_hash = AppAttestVerifier::client_data_hash_for(&challenge);
@@ -278,7 +302,11 @@ fn tee_attest_evidence_passes_hook_end_to_end() {
 
 #[test]
 fn unknown_key_id_fails() {
-    let verifier = AppAttestVerifier::new(Arc::new(InMemoryAppAttestKeyStore::new()), RP_ID);
+    let verifier = AppAttestVerifier::new(
+        Arc::new(InMemoryAppAttestKeyStore::new()),
+        Arc::new(StaticTrustAnchors::new()),
+        RP_ID,
+    );
     let client_data_hash = hash(b"client-data");
     assert!(matches!(
         verifier.verify_assertion("missing", &client_data_hash, &[]),
@@ -294,4 +322,282 @@ fn nonce_extension_and_public_key_reject_garbage_cert() {
     assert!(extract_public_key(b"not a certificate").is_err());
     assert_eq!(extract_nonce_extension(&[]), None);
     assert!(extract_public_key(&[]).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Negative hook paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tee_attest_evidence_fails_without_raw() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    let mut evidence = tee_evidence(&[], "key-1");
+    evidence.raw = None;
+    assert!(matches!(
+        verifier.verify(&evidence, &challenge()),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn tee_attest_evidence_fails_without_key_id() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    let mut raw = BTreeMap::new();
+    raw.insert("assertion".to_string(), Value::String("AAAA".to_string()));
+    let evidence = PresenceEvidence {
+        provider_id: "tee-attest".to_string(),
+        kind: EvidenceKind::TeeAttest,
+        challenge_id: "challenge-1".to_string(),
+        nonce: "nonce-0123456789".to_string(),
+        collected_at: 0,
+        confidence: 0.0,
+        raw: Some(raw),
+        anti_spoof: None,
+    };
+    assert!(matches!(
+        verifier.verify(&evidence, &challenge()),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn tee_attest_evidence_fails_without_assertion() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    let mut raw = BTreeMap::new();
+    raw.insert("key_id".to_string(), Value::String("key-1".to_string()));
+    let evidence = PresenceEvidence {
+        provider_id: "tee-attest".to_string(),
+        kind: EvidenceKind::TeeAttest,
+        challenge_id: "challenge-1".to_string(),
+        nonce: "nonce-0123456789".to_string(),
+        collected_at: 0,
+        confidence: 0.0,
+        raw: Some(raw),
+        anti_spoof: None,
+    };
+    assert!(matches!(
+        verifier.verify(&evidence, &challenge()),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn tee_attest_evidence_fails_with_bad_base64() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    let mut raw = BTreeMap::new();
+    raw.insert("key_id".to_string(), Value::String("key-1".to_string()));
+    raw.insert(
+        "assertion".to_string(),
+        Value::String("not base64!!!".to_string()),
+    );
+    let evidence = PresenceEvidence {
+        provider_id: "tee-attest".to_string(),
+        kind: EvidenceKind::TeeAttest,
+        challenge_id: "challenge-1".to_string(),
+        nonce: "nonce-0123456789".to_string(),
+        collected_at: 0,
+        confidence: 0.0,
+        raw: Some(raw),
+        anti_spoof: None,
+    };
+    assert!(matches!(
+        verifier.verify(&evidence, &challenge()),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn tee_attest_evidence_fails_with_forged_assertion() {
+    let (_, public_key) = key_pair();
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+
+    let challenge = challenge();
+    let client_data_hash = AppAttestVerifier::client_data_hash_for(&challenge);
+    let auth = authenticator_data(1);
+    let mut message = auth.clone();
+    message.extend_from_slice(&client_data_hash);
+
+    // Sign with a different key than the one registered.
+    let (other_signing_key, _) = key_pair();
+    let signature: p256::ecdsa::Signature = other_signing_key.sign(&message);
+    let assertion = assertion_cbor(signature.to_der().as_bytes(), &auth);
+
+    let evidence = tee_evidence(&assertion, "key-1");
+    assert!(matches!(
+        verifier.verify(&evidence, &challenge),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn verify_attestation_fails_closed_without_pinned_root() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    let attestation = attestation_cbor(vec![vec![0x30, 0x00]], authenticator_data(0));
+    let client_data_hash = hash(b"client-data");
+    assert!(matches!(
+        verifier.verify_attestation("key-1", &client_data_hash, &attestation),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+#[test]
+fn verify_attestation_rejects_wrong_fmt() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+    // Build an attestation with a non-App-Attest fmt.
+    #[derive(serde::Serialize)]
+    struct Stmt {
+        x5c: Vec<Vec<u8>>,
+        receipt: Option<Vec<u8>>,
+    }
+    #[derive(serde::Serialize)]
+    struct Att {
+        fmt: String,
+        #[serde(rename = "attStmt")]
+        att_stmt: Stmt,
+        #[serde(rename = "authData")]
+        auth_data: Vec<u8>,
+    }
+    let mut buf = Vec::new();
+    ciborium::ser::into_writer(
+        &Att {
+            fmt: "not-apple".to_string(),
+            att_stmt: Stmt {
+                x5c: vec![vec![0x30, 0x00]],
+                receipt: None,
+            },
+            auth_data: authenticator_data(0),
+        },
+        &mut buf,
+    )
+    .unwrap();
+    assert!(matches!(
+        verifier.verify_attestation("key-1", &hash(b"x"), &buf),
+        EvidenceVerdict::Fail(_)
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Parse negatives + key store edge cases
+// ---------------------------------------------------------------------------
+
+#[test]
+fn parse_assertion_rejects_malformed_cbor() {
+    assert!(parse_assertion(b"not cbor").is_err());
+    assert!(parse_assertion(&[]).is_err());
+}
+
+#[test]
+fn parse_attestation_rejects_empty_x5c() {
+    let mut buf = Vec::new();
+    #[derive(serde::Serialize)]
+    struct Stmt {
+        x5c: Vec<Vec<u8>>,
+        receipt: Option<Vec<u8>>,
+    }
+    #[derive(serde::Serialize)]
+    struct Att {
+        fmt: String,
+        #[serde(rename = "attStmt")]
+        att_stmt: Stmt,
+        #[serde(rename = "authData")]
+        auth_data: Vec<u8>,
+    }
+    ciborium::ser::into_writer(
+        &Att {
+            fmt: "apple-appattest".to_string(),
+            att_stmt: Stmt {
+                x5c: vec![],
+                receipt: None,
+            },
+            auth_data: authenticator_data(0),
+        },
+        &mut buf,
+    )
+    .unwrap();
+    assert!(parse_attestation(&buf).is_err());
+}
+
+#[test]
+fn register_rejects_duplicate_key_id() {
+    let store = InMemoryAppAttestKeyStore::new();
+    store.register("k".to_string(), vec![0x04], 0).unwrap();
+    assert!(store.register("k".to_string(), vec![0x04], 0).is_err());
+    // The original key is preserved, not silently overwritten.
+    assert_eq!(store.get("k").unwrap().counter, 0);
+}
+
+#[test]
+fn counter_u32_max_is_terminal() {
+    let store = InMemoryAppAttestKeyStore::new();
+    store.register("k".to_string(), vec![0x04], 0).unwrap();
+    assert_eq!(store.advance_counter("k", u32::MAX), Ok(0));
+    assert!(matches!(
+        store.advance_counter("k", u32::MAX),
+        Err(CounterError::Regressed { .. })
+    ));
+}
+
+#[test]
+fn concurrent_advance_counter_is_monotonic() {
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    store.register("k".to_string(), vec![0x04], 0).unwrap();
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                let mut ok = 0u32;
+                for i in 1..=100u32 {
+                    if store.advance_counter("k", i).is_ok() {
+                        ok += 1;
+                    }
+                }
+                ok
+            })
+        })
+        .collect();
+    let total: u32 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+    // Exactly one successful advance per counter value, regardless of interleaving.
+    assert_eq!(total, 100);
+    assert_eq!(store.get("k").unwrap().counter, 100);
+}
+
+#[test]
+fn verify_with_payload_binds_to_canonical_payload() {
+    let (signing_key, public_key) = key_pair();
+    let store = Arc::new(InMemoryAppAttestKeyStore::new());
+    store.register("key-1".to_string(), public_key, 0).unwrap();
+    let verifier = AppAttestVerifier::new(store, Arc::new(StaticTrustAnchors::new()), RP_ID);
+
+    let challenge = challenge();
+    let payload = minimal_payload(&challenge);
+    let canonical = canonicalize_payload(&payload).unwrap();
+    let client_data_hash: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+
+    let auth = authenticator_data(1);
+    let mut message = auth.clone();
+    message.extend_from_slice(&client_data_hash);
+    let signature: p256::ecdsa::Signature = signing_key.sign(&message);
+    let assertion = assertion_cbor(signature.to_der().as_bytes(), &auth);
+    let evidence = tee_evidence(&assertion, "key-1");
+
+    assert_eq!(
+        verifier.verify_with_payload(&evidence, &challenge, &payload),
+        EvidenceVerdict::Pass
+    );
+
+    // A different payload → different canonical hash → rejected.
+    let mut other = payload.clone();
+    other.result.reason = "changed".to_string();
+    assert!(matches!(
+        verifier.verify_with_payload(&evidence, &challenge, &other),
+        EvidenceVerdict::Fail(_)
+    ));
 }

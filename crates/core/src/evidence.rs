@@ -11,7 +11,7 @@
 //! The contract references only core types, so provider crates can implement it
 //! without a dependency cycle and the server crate consumes it generically.
 
-use crate::types::{PresenceChallenge, PresenceEvidence, ProviderId};
+use crate::types::{PresenceChallenge, PresenceEvidence, PresencePayload, ProviderId};
 
 /// Outcome of a server-side evidence re-verification hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,4 +45,20 @@ pub trait EvidenceVerifier: Send + Sync {
     /// Re-verify one piece of evidence against the challenge it claims to answer.
     fn verify(&self, evidence: &PresenceEvidence, challenge: &PresenceChallenge)
         -> EvidenceVerdict;
+
+    /// Re-verify one piece of evidence, also given the full canonical payload
+    /// that accompanied it.
+    ///
+    /// Hooks that bind attestation to the *payload* (not just the challenge
+    /// nonce) — e.g. App Attest `clientDataHash` / Play Integrity `requestHash`
+    /// — override this and compute the binding hash from `payload`. The default
+    /// delegates to [`Self::verify`] so existing hooks are unchanged.
+    fn verify_with_payload(
+        &self,
+        evidence: &PresenceEvidence,
+        challenge: &PresenceChallenge,
+        _payload: &PresencePayload,
+    ) -> EvidenceVerdict {
+        self.verify(evidence, challenge)
+    }
 }

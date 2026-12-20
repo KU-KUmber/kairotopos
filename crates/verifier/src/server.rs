@@ -296,7 +296,7 @@ impl ServerVerifier {
                 )));
             }
             let verdict = match self.evidence_verifiers.get(&item.provider_id) {
-                Some(hook) => hook.verify(item, &payload.challenge),
+                Some(hook) => hook.verify_with_payload(item, &payload.challenge, payload),
                 None => EvidenceVerdict::NotApplicable,
             };
             match &verdict {
