@@ -1,31 +1,33 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20 (day 2). Everything is pushed to `main`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main` at `dd6b2ce`.
 
-## Current state — main @ 8a1acc9, 473 tests green
+## State — 524 tests green
 
-- Full gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (473 passed) · `cargo build --workspace --release` ✓.
-- **All 18 providers implemented & validated**: qr-dynamic, gnss, ble, wifi, ip-net, cellular,
-  baro, imu, ambient, uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric, zk-location.
-- **FFI domain mapping** implemented + validated (`crates/ffi`: mirrors, policy codec, sign/verify,
-  GNSS callback bridge, README).
-- **Research**: `docs/RESEARCH.md` (~840 lines, 265 links) + `docs/ZK-LOCATION.md` design.
-- Wave-2 + zk/FFI validator findings applied (confidence caps ≤0.45, tee-attest 0, VLC duration,
-  UWB/CV freshness, polygon_hash signed-zero, new_challenge Result, TOTP window bound, tests).
+- Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
+  `cargo test --workspace` ✓ (524 passed) · `cargo build --workspace --release` ✓.
+- 18 providers + FFI + stateful server verifier implemented & validated.
 
-## Next — research P0 (in progress)
+## Done this session (research P0)
 
-- `planner` is designing `docs/SERVER-VERIFICATION.md`: stateful server-authoritative verification
-  (ChallengeStore issue→consume, nonce/audience/policy binding, server-side evidence re-verification
-  hooks incl. ZkLocationVerifier, policy re-evaluation, degraded handling).
-- After the design: implement it in `crates/verifier` (+ `core`) with a coder, tests, validation.
+- **P0-1** stateful server-authoritative verification: `ChallengeStore` (issue→consume),
+  `ServerVerifier` 12-step flow, `challenge == record`, `NotApplicable` fail-closed
+  (`allow_unverified_hints` opt-in), `PolicyRegistry`/policy_hash, `degraded` reject by default,
+  `EvidenceVerifier` hooks (ZK wired). `docs/SERVER-VERIFICATION.md`.
+- **P0-3** RFC 8785 JCS canonicalization (`serde_jcs`), payload schema **v2**
+  (`kairotopos.attestation/v2`), cross-language test vector in `crates/core/tests/canonical.rs`.
+  `policy_hash` also JCS.
+- **P0-4** confidence recalibration: GNSS cap 0.45, new structured `AntiSpoofSignals`
+  (`relay_detected`, `distance_bounded`, `attestation_verified`, `liveness_passed`, `injection_detected`).
+- **P0-7** docs synced (Groth16 design), **P0-8** `docs/SECURITY-MODEL.md`.
+- **P0-1..8 research** = `docs/RESEARCH.md` §7; designs: `SERVER-VERIFICATION.md`, `ZK-LOCATION.md`.
 
-## Remaining P0/P1 from docs/RESEARCH.md
+## In progress
 
-- Hardware-bound signing key + server-side App Attest / Play Integrity verification.
-- JCS (RFC 8785) / COSE_Sign1 canonicalization instead of ad-hoc serde_json.
-- Confidence recalibration: GNSS 0.9, UWB 0.95 / NFC 0.95 claims; add structured signals
-  (relay_detected, distance_bounded, attestation_verified, liveness, injection).
-- UWB real STS session binding; NFC NTAG 424 DNA AES-CMAC (currently custom HMAC-SHA256).
-- FFI source bridges for providers other than GNSS (template exists).
+- **P0-5** UWB honest/secure (security_mode / STS / distance_bounded) — `coder` running.
+
+## Remaining P0
+
+- **P0-2** hardware-bound signing key + server-side App Attest / Play Integrity verification.
+- **P0-6** NFC NTAG 424 DNA SDM (real AES-CMAC, server-side verify).
+- P1 items from `docs/RESEARCH.md` §7.
