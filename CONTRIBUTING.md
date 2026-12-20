@@ -41,16 +41,19 @@ cargo build --workspace --release
 
 ## FFI bindings
 
-Native bindings are generated from `kairotopos-ffi` with uniffi-rs:
+Native bindings are generated from `kairotopos-ffi` with **uniffi-rs 0.33** and
+committed under `bindings/kotlin/` and `bindings/swift/`:
 
 ```bash
-cargo install uniffi_bindgen
-cargo build -p kairotopos-ffi --release
-uniffi-bindgen generate --library target/release/libkairotopos_ffi.so \
-    --language kotlin --out-dir bindings/kotlin
-uniffi-bindgen generate --library target/release/libkairotopos_ffi.so \
-    --language swift --out-dir bindings/swift
+cargo install uniffi --version 0.33.0 --features cli
+bash scripts/gen-bindings.sh        # or: pwsh scripts/gen-bindings.ps1
 ```
+
+The scripts rebuild `kairotopos-ffi` in release mode, pick the host library
+(`.dll`/`.so`/`.dylib`), enforce the pinned uniffi-bindgen version and
+regenerate both bindings directories. See [`docs/BINDINGS.md`](./docs/BINDINGS.md)
+for the artifact list, usage and caveats (the bindings are not compiled in CI
+here; the uniffi version is locked in step with the crate).
 
 ## Pull requests
 
