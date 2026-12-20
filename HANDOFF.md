@@ -1,31 +1,34 @@
 # HANDOFF — session checkpoint
 
-Date: 2026-12-20 (day 2). Everything is pushed to `main` at `ff3a679`.
+Date: 2026-12-20 (day 2). Everything is pushed to `main` at `5701c0f`.
 
-## State — 576 tests green
+## State — 605 tests green
 
 - Gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (576 passed) · `cargo build --workspace --release` ✓.
-- 18 providers + FFI + stateful server verifier + attestation verification crate.
+  `cargo test --workspace` ✓ (605 passed) · `cargo build --workspace --release` ✓.
+- 18 providers + FFI (uniffi 0.33) + stateful server verifier + attestation crate.
+- CI on GitHub Actions (fmt, clippy, test, release build).
 
-## Completed — research P0 (closed)
+## Done — research P0 (all)
 
-- **P0-1** stateful server-authoritative verification (`ServerVerifier`, `ChallengeStore`,
-  `challenge == record`, `NotApplicable` fail-closed, `PolicyRegistry`, `degraded` reject).
-- **P0-2** `kairotopos-attestation`: App Attest (CBOR, X.509 chain to pinned Apple root,
-  nonce-extension, ECDSA-P256 assertion, counter, `verify_attestation` → register key) +
-  Play Integrity (JWS ES256, requestHash, verdicts, freshness fail-closed) + `AttestedKeyRegistry`.
-  Payload-bound `clientDataHash`/`requestHash` (via `EvidenceVerifier::verify_with_payload`).
-  `docs/ATTESTATION.md`. Still deferred: RSA chain elements fail-closed, DeviceCheck receipt,
-  Play Integrity RS256/JWKS.
-- **P0-3** RFC 8785 JCS canonicalization, payload schema v2, cross-language vector.
-- **P0-4** confidence recalibration (GNSS 0.45) + structured `AntiSpoofSignals`.
-- **P0-5** UWB honest: `UwbSecurityMode` (only `ProvisionedSts` → 0.95; app/static → ≤0.45).
-- **P0-6** NFC real NTAG 424 DNA SDM (AES-128-CMAC) `SdmVerifier` + honest terminology.
-- **P0-7** docs synced (Groth16 design), **P0-8** `docs/SECURITY-MODEL.md`.
+P0-1 server stateful verifier · P0-2 kairotopos-attestation · P0-3 JCS v2 · P0-4 confidence ·
+P0-5 UWB security mode · P0-6 NFC NTAG 424 DNA SDM · P0-7 docs sync · P0-8 SECURITY-MODEL.
 
-## Remaining (post-P0)
+## Done — research P1 (so far)
 
-- P1 items from `docs/RESEARCH.md` §7.
-- FFI source bridges for providers other than GNSS.
-- Attestation deferred: RSA cert-chain elements (fail-closed), DeviceCheck receipt, RS256/JWKS.
+- **P1-7** FFI completeness: uniffi 0.28→0.33; Swift/Kotlin `*Source` bridges for
+  BLE, Wi-Fi, UWB, NFC, tee-attest, ultrasonic, biometric (+ GNSS) — 8 bridges;
+  `crates/ffi/README.md` capability matrix.
+- **P1-10** property-based tests (`proptest`) in core/totp + `fuzz/` targets (canonicalize,
+  policy_hash, policy_eval) + adversarial coverage.
+
+## In progress (this round)
+
+- **P1-8** privacy pass design → `docs/PRIVACY.md` (`planner`).
+- **P1-3** GNSS hardening (`coder`).
+- **P1-6** CV/PAD policy (`coder-cvpad`).
+
+## Remaining P1
+
+P1-1 secure-ranging strategy · P1-2 BLE rework (Channel Sounding) · P1-4 CAMARA adapter ·
+P1-5 attestation breadth · P1-9 H3 ZK.
