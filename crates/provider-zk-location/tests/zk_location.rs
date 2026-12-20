@@ -776,6 +776,7 @@ fn default_confidence_cannot_pass_default_threshold_alone() {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let mut evidence_map = HashMap::new();
     evidence_map.insert("zk-location".to_string(), evidence.clone());

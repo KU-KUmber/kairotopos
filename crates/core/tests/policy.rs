@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use kairotopos_core::policy::{policy_hash, Policy, PolicyEngine, Rule};
-use kairotopos_core::types::{EvidenceKind, PresenceDecision, PresenceEvidence};
+use kairotopos_core::types::{AntiSpoofSignals, EvidenceKind, PresenceDecision, PresenceEvidence};
 
 fn evidence(provider_id: &str, confidence: f64) -> PresenceEvidence {
     PresenceEvidence {
@@ -31,6 +31,7 @@ fn policy(rule: Rule) -> Policy {
         fallbacks: vec![],
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     }
 }
 
@@ -100,6 +101,7 @@ fn min_contributors_forces_insufficient() {
         fallbacks: vec![],
         min_contributors: Some(2),
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let result = engine.evaluate(&policy, &map(&[("a", 1.0), ("b", 0.0)]), false);
     assert_eq!(result.decision, PresenceDecision::Insufficient);
@@ -208,4 +210,80 @@ fn policy_hash_normalizes_signed_zero() {
         policy_hash(&neg_threshold).unwrap(),
         policy_hash(&pos_threshold).unwrap()
     );
+}
+
+fn distance_bounded_evidence(
+    provider_id: &str,
+    confidence: f64,
+    bounded: bool,
+) -> PresenceEvidence {
+    let mut ev = evidence(provider_id, confidence);
+    ev.anti_spoof = Some(AntiSpoofSignals {
+        distance_bounded: Some(bounded),
+        ..AntiSpoofSignals::default()
+    });
+    ev
+}
+
+#[test]
+fn require_distance_bounded_rejects_non_distance_bounded_evidence() {
+    let engine = PolicyEngine::new();
+    let mut p = policy(Rule::provider("uwb"));
+    p.require_distance_bounded = true;
+    // Evidence without `distance_bounded = Some(true)` is scored 0 → rejected.
+    let non_bounded = {
+        let mut map = HashMap::new();
+        map.insert("uwb".to_string(), evidence("uwb", 0.9));
+        map
+    };
+    let result = engine.evaluate(&p, &non_bounded, false);
+    assert_eq!(result.confidence, 0.0);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
+    // The contribution carries the "not distance-bounded" reason.
+    let contribution = &result.contributions[0];
+    assert_eq!(
+        contribution.skipped_reason.as_deref(),
+        Some("not distance-bounded")
+    );
+
+    // `distance_bounded = Some(false)` is equally rejected.
+    let false_bounded = {
+        let mut map = HashMap::new();
+        map.insert(
+            "uwb".to_string(),
+            distance_bounded_evidence("uwb", 0.9, false),
+        );
+        map
+    };
+    let result = engine.evaluate(&p, &false_bounded, false);
+    assert_eq!(result.confidence, 0.0);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
+}
+
+#[test]
+fn require_distance_bounded_accepts_distance_bounded_evidence() {
+    let engine = PolicyEngine::new();
+    let mut p = policy(Rule::provider("uwb"));
+    p.require_distance_bounded = true;
+    let mut map = HashMap::new();
+    map.insert(
+        "uwb".to_string(),
+        distance_bounded_evidence("uwb", 0.9, true),
+    );
+    let result = engine.evaluate(&p, &map, false);
+    assert!((result.confidence - 0.9).abs() < 1e-9);
+    assert_eq!(result.decision, PresenceDecision::Accepted);
+}
+
+#[test]
+fn policy_without_flag_works_as_before() {
+    let engine = PolicyEngine::new();
+    // Default `require_distance_bounded = false`: non-distance-bounded evidence
+    // still counts at its full confidence.
+    let p = policy(Rule::provider("uwb"));
+    let mut map = HashMap::new();
+    map.insert("uwb".to_string(), evidence("uwb", 0.9));
+    let result = engine.evaluate(&p, &map, false);
+    assert!((result.confidence - 0.9).abs() < 1e-9);
+    assert_eq!(result.decision, PresenceDecision::Accepted);
 }

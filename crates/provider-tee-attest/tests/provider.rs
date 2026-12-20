@@ -635,6 +635,7 @@ fn accepted_attestation_cannot_satisfy_default_policy_alone() {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let result = PolicyEngine::new().evaluate(&policy, &evidence_map, false);
 

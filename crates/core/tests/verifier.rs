@@ -54,6 +54,7 @@ fn policy(provider_id: &str) -> Policy {
         fallbacks: vec![],
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     }
 }
 
@@ -99,6 +100,7 @@ fn degrades_to_a_fallback_provider() {
         fallbacks: vec!["ble".to_string()],
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
 
     let payload = verifier.verify(&policy, &challenge, 2000, None).unwrap();

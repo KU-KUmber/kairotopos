@@ -372,10 +372,12 @@ fn policy_hash_binds_privacy_profile() {
         fallbacks: vec![],
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let minimal = base();
     let audit = Policy {
         privacy_profile: Some(PrivacyProfile::Audit),
+        require_distance_bounded: false,
         ..base()
     };
     assert_ne!(policy_hash(&minimal).unwrap(), policy_hash(&audit).unwrap());

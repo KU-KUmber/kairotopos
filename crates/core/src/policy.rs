@@ -65,6 +65,14 @@ pub struct Policy {
     /// signed payload, but **is** part of [`policy_hash`], so the profile is
     /// cryptographically bound to the issued challenge.
     pub privacy_profile: Option<PrivacyProfile>,
+    /// When `true`, evidence only counts if its
+    /// `anti_spoof.distance_bounded == Some(true)`; non-distance-bounded
+    /// evidence is scored `0` with a `"not distance-bounded"` skipped reason.
+    ///
+    /// `distance_bounded` is a **client-asserted claim**, not a re-verifiable
+    /// fact: trust it only when the payload is signed by an attested hardware
+    /// key (see `docs/SECURE-RANGING.md` §3.3 / P0-2).
+    pub require_distance_bounded: bool,
 }
 
 const DEFAULT_THRESHOLD: f64 = 0.5;
@@ -116,6 +124,7 @@ impl PolicyEngine {
             evidence,
             errors,
             1.0,
+            policy.require_distance_bounded,
             &mut contributions,
         ));
         // Clamp the threshold to [0, 1]; a NaN threshold intentionally stays NaN
@@ -162,6 +171,7 @@ fn eval_rule(
     evidence: &HashMap<ProviderId, PresenceEvidence>,
     errors: &HashMap<ProviderId, String>,
     weight: f64,
+    require_distance_bounded: bool,
     contributions: &mut Vec<Contribution>,
 ) -> f64 {
     match rule {
@@ -172,6 +182,16 @@ fn eval_rule(
             let local_weight = local.unwrap_or(1.0);
             match evidence.get(provider_id) {
                 Some(ev) => {
+                    if require_distance_bounded && !is_distance_bounded(ev) {
+                        contributions.push(Contribution {
+                            provider_id: provider_id.clone(),
+                            weight: local_weight * weight,
+                            confidence: 0.0,
+                            evidence: Some(ev.clone()),
+                            skipped_reason: Some("not distance-bounded".to_string()),
+                        });
+                        return 0.0;
+                    }
                     let evidence_confidence = clamp01(ev.confidence);
                     contributions.push(Contribution {
                         provider_id: provider_id.clone(),
@@ -202,7 +222,16 @@ fn eval_rule(
         Rule::All(rules) => {
             let scores: Vec<f64> = rules
                 .iter()
-                .map(|r| eval_rule(r, evidence, errors, weight, contributions))
+                .map(|r| {
+                    eval_rule(
+                        r,
+                        evidence,
+                        errors,
+                        weight,
+                        require_distance_bounded,
+                        contributions,
+                    )
+                })
                 .collect();
             if scores.is_empty() {
                 0.0
@@ -213,7 +242,16 @@ fn eval_rule(
         Rule::Any(rules) => {
             let scores: Vec<f64> = rules
                 .iter()
-                .map(|r| eval_rule(r, evidence, errors, weight, contributions))
+                .map(|r| {
+                    eval_rule(
+                        r,
+                        evidence,
+                        errors,
+                        weight,
+                        require_distance_bounded,
+                        contributions,
+                    )
+                })
                 .collect();
             if scores.is_empty() {
                 0.0
@@ -234,6 +272,7 @@ fn eval_rule(
                     evidence,
                     errors,
                     (entry_weight / total) * weight,
+                    require_distance_bounded,
                     contributions,
                 );
                 weighted += entry_weight * score;
@@ -243,7 +282,14 @@ fn eval_rule(
             clamp01(weighted / total)
         }
         Rule::Threshold { threshold, rule } => {
-            let score = eval_rule(rule, evidence, errors, weight, contributions);
+            let score = eval_rule(
+                rule,
+                evidence,
+                errors,
+                weight,
+                require_distance_bounded,
+                contributions,
+            );
             if score >= *threshold {
                 score
             } else {
@@ -251,6 +297,14 @@ fn eval_rule(
             }
         }
     }
+}
+
+/// Whether evidence carries a `distance_bounded = Some(true)` anti-spoof signal.
+fn is_distance_bounded(evidence: &PresenceEvidence) -> bool {
+    evidence
+        .anti_spoof
+        .as_ref()
+        .is_some_and(|signals| signals.distance_bounded == Some(true))
 }
 
 fn describe(
@@ -325,6 +379,7 @@ impl Policy {
             fallbacks: self.fallbacks.clone(),
             min_contributors: self.min_contributors,
             privacy_profile: self.privacy_profile,
+            require_distance_bounded: self.require_distance_bounded,
         }
     }
 }

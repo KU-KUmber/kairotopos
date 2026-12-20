@@ -39,6 +39,7 @@ fn gnss_policy() -> Policy {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     }
 }
 
@@ -572,6 +573,7 @@ fn rejects_policy_not_in_allowlist() {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -754,6 +756,7 @@ fn rejects_missing_required_provider() {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -1344,6 +1347,7 @@ fn server_detected_missing_provider_is_degraded_rejection() {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     };
     let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
     let challenge = issuer
@@ -1462,6 +1466,7 @@ fn zk_policy() -> Policy {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     }
 }
 
@@ -1588,6 +1593,7 @@ fn camara_policy() -> Policy {
         fallbacks: Vec::new(),
         min_contributors: None,
         privacy_profile: None,
+        require_distance_bounded: false,
     }
 }
 

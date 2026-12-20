@@ -290,6 +290,9 @@ impl Policy {
             // The FFI mirror does not yet expose a privacy profile; it always
             // resolves to the conservative `Minimal` default.
             privacy_profile: None,
+            // The FFI mirror does not yet expose `require_distance_bounded`;
+            // default `false` preserves the existing behavior.
+            require_distance_bounded: false,
         })
     }
 

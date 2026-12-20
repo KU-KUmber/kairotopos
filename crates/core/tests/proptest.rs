@@ -209,6 +209,7 @@ fn policy() -> impl Strategy<Value = Policy> {
             fallbacks: vec![],
             min_contributors,
             privacy_profile: None,
+            require_distance_bounded: false,
         })
 }
 
@@ -255,6 +256,7 @@ proptest! {
             fallbacks: vec![],
             min_contributors: None,
             privacy_profile: None,
+            require_distance_bounded: false,
         };
         let evaluate = |confidence: f64| {
             let mut map = HashMap::new();
@@ -290,6 +292,7 @@ proptest! {
             fallbacks: vec![],
             min_contributors: None,
             privacy_profile: None,
+            require_distance_bounded: false,
         };
         let mut map = HashMap::new();
         map.insert(
