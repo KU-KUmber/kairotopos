@@ -5,7 +5,9 @@ use kairotopos_core::challenge::{ChallengeBuilder, ALLOWED_CLOCK_SKEW_MS};
 use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresenceProvider};
 use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence};
 use kairotopos_core::{Error, Result};
-use kairotopos_provider_uwb::{UwbPresenceProvider, UwbProviderConfig, UwbRange, UwbSource};
+use kairotopos_provider_uwb::{
+    UwbPresenceProvider, UwbProviderConfig, UwbRange, UwbSecurityMode, UwbSource,
+};
 use serde_json::Value;
 
 const NOW_MS: u64 = 1_700_000_000_000;
@@ -130,6 +132,15 @@ fn provider(range: UwbRange) -> (UwbPresenceProvider, Arc<MockUwbSource>) {
     provider_with(range, None)
 }
 
+/// A config declaring real PHY-level STS — the only mode that may reach the
+/// full 0.95 ceiling and report `distance_bounded = Some(true)`.
+fn provisioned_sts_config() -> UwbProviderConfig {
+    UwbProviderConfig {
+        security_mode: UwbSecurityMode::ProvisionedSts,
+        ..UwbProviderConfig::default()
+    }
+}
+
 fn raw(evidence: &PresenceEvidence) -> &BTreeMap<String, Value> {
     evidence
         .raw
@@ -143,7 +154,7 @@ fn raw(evidence: &PresenceEvidence) -> &BTreeMap<String, Value> {
 
 #[test]
 fn accepts_secure_range_within_threshold_with_high_confidence() {
-    let (p, mock) = provider(range());
+    let (p, mock) = provider_with(range(), Some(provisioned_sts_config()));
     let challenge = challenge();
     let evidence = p.verify(&challenge).unwrap();
 
@@ -184,6 +195,7 @@ fn accepts_range_exactly_at_distance_and_stddev_thresholds() {
     let config = UwbProviderConfig {
         max_distance_m: 2.0,
         max_stddev_m: 0.1,
+        security_mode: UwbSecurityMode::ProvisionedSts,
         ..UwbProviderConfig::default()
     };
     let at_limit = UwbRange {
@@ -220,7 +232,7 @@ fn accepts_zero_distance_with_zero_stddev() {
         distance_stddev_m: 0.0,
         ..range()
     };
-    let (p, _) = provider(ideal);
+    let (p, _) = provider_with(ideal, Some(provisioned_sts_config()));
     let evidence = p.verify(&challenge()).unwrap();
     assert!((evidence.confidence - 0.95).abs() < 1e-9);
 }
@@ -231,14 +243,14 @@ fn azimuth_is_ignored_when_no_sector_is_configured() {
         azimuth_deg: Some(179.0),
         ..range()
     };
-    let (p, _) = provider(any_direction);
+    let (p, _) = provider_with(any_direction, Some(provisioned_sts_config()));
     assert!(p.verify(&challenge()).unwrap().confidence > 0.9);
 
     let no_azimuth = UwbRange {
         azimuth_deg: None,
         ..range()
     };
-    let (p, _) = provider(no_azimuth);
+    let (p, _) = provider_with(no_azimuth, Some(provisioned_sts_config()));
     assert!(p.verify(&challenge()).unwrap().confidence > 0.9);
 }
 
@@ -392,7 +404,7 @@ fn accepts_range_at_max_age_boundary() {
         measured_at_ms: NOW_MS - max_age,
         ..range()
     };
-    let (p, _) = provider(boundary);
+    let (p, _) = provider_with(boundary, Some(provisioned_sts_config()));
     assert!(p.verify(&challenge()).unwrap().confidence > 0.9);
 }
 
@@ -478,6 +490,7 @@ fn insecure_mode_still_rejects_out_of_range_readings() {
 fn insecure_mode_keeps_full_confidence_when_a_token_is_present() {
     let config = UwbProviderConfig {
         require_secure_session: false,
+        security_mode: UwbSecurityMode::ProvisionedSts,
         ..UwbProviderConfig::default()
     };
     let (p, mock) = provider_with(range(), Some(config));
@@ -496,6 +509,7 @@ fn insecure_mode_keeps_full_confidence_when_a_token_is_present() {
 fn sector_config(min_deg: f64, max_deg: f64) -> UwbProviderConfig {
     UwbProviderConfig {
         allowed_azimuth_deg: Some((min_deg, max_deg)),
+        security_mode: UwbSecurityMode::ProvisionedSts,
         ..UwbProviderConfig::default()
     }
 }
@@ -661,6 +675,7 @@ fn configured_peer_id_is_used_for_the_secure_session() {
     let mock = Arc::new(MockUwbSource::new(range()));
     let p = UwbPresenceProvider::new(mock.clone())
         .with_peer_id("tag-1")
+        .with_config(provisioned_sts_config())
         .with_now_ms(NOW_MS);
     let evidence = p.verify(&challenge()).unwrap();
     assert!(evidence.confidence > 0.9);
@@ -676,7 +691,9 @@ fn peer_id_can_come_from_challenge_metadata() {
         peer_id: "tag-9".to_string(),
         ..range()
     }));
-    let p = UwbPresenceProvider::new(mock.clone()).with_now_ms(NOW_MS);
+    let p = UwbPresenceProvider::new(mock.clone())
+        .with_config(provisioned_sts_config())
+        .with_now_ms(NOW_MS);
     let evidence = p.verify(&challenge_with_peer("tag-9")).unwrap();
     assert!(evidence.confidence > 0.9);
 
@@ -750,6 +767,7 @@ fn default_config_is_valid_and_secure_by_default() {
     assert!(config.validate().is_ok());
     assert!(config.require_secure_session);
     assert!(config.allowed_azimuth_deg.is_none());
+    assert_eq!(config.security_mode, UwbSecurityMode::ApplicationToken);
     assert!((config.base_confidence - 0.95).abs() < 1e-9);
     assert!(config.max_distance_m > 0.0);
     assert!(config.max_stddev_m > 0.0);
@@ -833,6 +851,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
         require_secure_session: false,
         allowed_azimuth_deg: Some((f64::NAN, 10.0)),
         max_range_age_ms: 0,
+        security_mode: UwbSecurityMode::StaticSts,
         base_confidence: f64::NAN,
     };
     let sanitized = config.sanitized();
@@ -843,6 +862,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
     assert!(!sanitized.require_secure_session);
     assert_eq!(sanitized.allowed_azimuth_deg, None);
     assert_eq!(sanitized.max_range_age_ms, defaults.max_range_age_ms);
+    assert_eq!(sanitized.security_mode, UwbSecurityMode::StaticSts);
     assert_eq!(sanitized.base_confidence, defaults.base_confidence);
     assert!(sanitized.validate().is_ok());
 
@@ -853,6 +873,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
         require_secure_session: true,
         allowed_azimuth_deg: Some((-10.0, 10.0)),
         max_range_age_ms: 2_000,
+        security_mode: UwbSecurityMode::ProvisionedSts,
         base_confidence: 1.5,
     };
     let sanitized = config.sanitized();
@@ -860,6 +881,7 @@ fn sanitized_replaces_invalid_fields_with_defaults() {
     assert_eq!(sanitized.max_stddev_m, 0.1);
     assert_eq!(sanitized.allowed_azimuth_deg, Some((-10.0, 10.0)));
     assert_eq!(sanitized.max_range_age_ms, 2_000);
+    assert_eq!(sanitized.security_mode, UwbSecurityMode::ProvisionedSts);
     assert_eq!(sanitized.base_confidence, 1.0);
 }
 
@@ -879,5 +901,34 @@ fn invalid_config_sanitized_keeps_confidence_finite() {
     let evidence = p.verify(&challenge()).unwrap();
     assert!(evidence.confidence.is_finite());
     assert!((0.0..=1.0).contains(&evidence.confidence));
-    assert!(evidence.confidence > 0.9);
+    // Default security mode (ApplicationToken) caps a token-present range at 0.45.
+    assert!((evidence.confidence - 0.45).abs() < 1e-9);
+}
+
+#[test]
+fn application_token_mode_caps_confidence_at_0_45() {
+    // The default security mode is ApplicationToken: an app-level token is NOT
+    // a PHY-level distance bound, so a token-present range is capped at 0.45 and
+    // reported as not distance-bounded.
+    let (p, _) = provider(range());
+    let evidence = p.verify(&challenge()).unwrap();
+    assert!((evidence.confidence - 0.45).abs() < 1e-9);
+    let signals = evidence.anti_spoof.as_ref().unwrap();
+    assert_eq!(signals.distance_bounded, Some(false));
+    assert_eq!(signals.relay_detected, Some(false));
+}
+
+#[test]
+fn static_sts_mode_also_caps_confidence_at_0_45() {
+    let config = UwbProviderConfig {
+        security_mode: UwbSecurityMode::StaticSts,
+        ..UwbProviderConfig::default()
+    };
+    let (p, _) = provider_with(range(), Some(config));
+    let evidence = p.verify(&challenge()).unwrap();
+    assert!((evidence.confidence - 0.45).abs() < 1e-9);
+    assert_eq!(
+        evidence.anti_spoof.as_ref().unwrap().distance_bounded,
+        Some(false)
+    );
 }

@@ -6,10 +6,29 @@
 //! nonce.
 //!
 //! The provider is **pure logic**: it consumes ranging results through the
-//! [`UwbSource`] trait, which the native/FFI layer implements. A secure UWB
-//! ranging exchange (IEEE 802.15.4z / FiRa) is a challenge-bound, authenticated
-//! measurement, so a clean, in-range, securely ranged result is a strong factor
-//! (`base_confidence = 0.95`).
+//! [`UwbSource`] trait, which the native/FFI layer implements.
+//!
+//! # Security model — what "secure" actually means
+//!
+//! A non-empty `session_token` returned by
+//! [`UwbSource::start_secure_session`] is **not** proof of PHY-level distance
+//! bounding. The meaning of the token is configured via
+//! [`UwbProviderConfig::security_mode`]:
+//!
+//! - [`UwbSecurityMode::ProvisionedSts`] — FiRa 4.1 / AndroidX UWB P-STS with
+//!   per-session keys: a real distance bound that defeats relay. This is the
+//!   only mode that may reach the full `base_confidence` (0.95) and report
+//!   `distance_bounded = Some(true)`.
+//! - [`UwbSecurityMode::ApplicationToken`] / [`UwbSecurityMode::StaticSts`] —
+//!   an app-level token or legacy static STS: relay-vulnerable and
+//!   self-asserted, so confidence is capped at 0.45 and `distance_bounded =
+//!   Some(false)`.
+//!
+//! Apple NearbyInteraction does not expose a raw, authenticated distance
+//! cleanly (and STS specifics are opaque); FiRa 4.1 and AndroidX UWB's
+//! provisioned STS (`CONFIG_PROVISIONED_*`) are where a real STS lives. Until
+//! the native layer can assert `ProvisionedSts`, the default is the
+//! conservative [`UwbSecurityMode::ApplicationToken`].
 //!
 //! Verification rejects in a fixed, deterministic order:
 //! structural sanity → secure-session token (relay/replay) → peer identity →
@@ -38,6 +57,41 @@ use serde_json::Value;
 /// stays below the default `0.5` policy threshold so an unauthenticated range
 /// cannot satisfy a default single-factor policy on its own.
 const INSECURE_CONFIDENCE_FACTOR: f64 = 0.4;
+
+/// Confidence ceiling for security modes that are **not** PHY-level distance
+/// bounded (app-level token / static STS): relay-vulnerable and self-asserted.
+const RELAY_VULNERABLE_CONFIDENCE_CAP: f64 = 0.45;
+
+/// What `UwbSource::start_secure_session`'s returned token actually proves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UwbSecurityMode {
+    /// The native layer returns an opaque app-level token, but there is no
+    /// PHY-level secure ranging: the measurement is relayable and self-asserted.
+    #[default]
+    ApplicationToken,
+    /// Legacy static STS (IEEE 802.15.4z): no per-session key derivation, so
+    /// replay/relay attacks remain possible.
+    StaticSts,
+    /// Provisioned STS (FiRa 4.1 / AndroidX UWB P-STS): per-session keys give a
+    /// real, PHY-level distance bound that defeats relay.
+    ProvisionedSts,
+}
+
+impl UwbSecurityMode {
+    /// Whether this mode provides PHY-level distance bounding (anti-relay).
+    pub fn is_distance_bounded(self) -> bool {
+        matches!(self, UwbSecurityMode::ProvisionedSts)
+    }
+
+    /// The confidence ceiling for a securely-sessioned range in this mode.
+    fn confidence_ceiling(self, base_confidence: f64) -> f64 {
+        if self.is_distance_bounded() {
+            base_confidence
+        } else {
+            base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
+        }
+    }
+}
 
 /// `raw` map key marking a relay/replay rejection for observability.
 const RAW_RELAY_DETECTED: &str = "relay_detected";
@@ -126,9 +180,17 @@ pub struct UwbProviderConfig {
     /// milliseconds, or timestamped more than `ALLOWED_CLOCK_SKEW_MS` in the
     /// future. Must be `> 0`. Default `5_000`.
     pub max_range_age_ms: u64,
-    /// Upper confidence bound for a clean, securely ranged result. Must be
-    /// within `[0, 1]`; defaults to `0.95` because secure ranging is a strong
-    /// proximity factor.
+    /// What `start_secure_session`'s returned token actually proves. Only
+    /// [`UwbSecurityMode::ProvisionedSts`] provides PHY-level distance bounding;
+    /// the other modes are relay-vulnerable and capped at
+    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. Defaults to the conservative
+    /// [`UwbSecurityMode::ApplicationToken`].
+    pub security_mode: UwbSecurityMode,
+    /// Upper confidence bound for a clean, securely ranged result. Applied at
+    /// full strength only when `security_mode` is
+    /// [`UwbSecurityMode::ProvisionedSts`]; relay-vulnerable modes are capped at
+    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. Must be within `[0, 1]`; defaults to
+    /// `0.95`.
     pub base_confidence: f64,
 }
 
@@ -140,6 +202,7 @@ impl Default for UwbProviderConfig {
             require_secure_session: true,
             allowed_azimuth_deg: None,
             max_range_age_ms: 5_000,
+            security_mode: UwbSecurityMode::default(),
             base_confidence: 0.95,
         }
     }
@@ -212,6 +275,7 @@ impl UwbProviderConfig {
             } else {
                 defaults.max_range_age_ms
             },
+            security_mode: self.security_mode,
             base_confidence: if self.base_confidence.is_finite() {
                 self.base_confidence.clamp(0.0, 1.0)
             } else {
@@ -432,11 +496,15 @@ impl UwbPresenceProvider {
             }
         }
 
-        // Confidence: a clean secure range is a strong factor (base 0.95). An
-        // explicitly allowed insecure range is discounted. `base_confidence`
-        // is sanitized at construction, so the product stays finite.
+        // Confidence: only a ProvisionedSts secure session is a strong,
+        // distance-bounded factor (base 0.95). App-token / static-STS sessions
+        // are relay-vulnerable and capped at 0.45, and an explicitly allowed
+        // insecure (no token) range is discounted further. `base_confidence` is
+        // sanitized at construction, so the products stay finite.
         let confidence = if range.has_secure_session() {
-            self.config.base_confidence
+            self.config
+                .security_mode
+                .confidence_ceiling(self.config.base_confidence)
         } else {
             self.config.base_confidence * INSECURE_CONFIDENCE_FACTOR
         };
@@ -451,9 +519,12 @@ impl UwbPresenceProvider {
             confidence.clamp(0.0, 1.0),
             Some(raw),
             Some(AntiSpoofSignals {
-                // A secure session proves a distance bound (anti-relay); an
-                // insecure range is a raw, relayable estimate.
-                distance_bounded: Some(range.has_secure_session()),
+                // Only a ProvisionedSts session proves a PHY-level distance
+                // bound; an app-token / static-STS / token-less range is a raw,
+                // relayable estimate.
+                distance_bounded: Some(
+                    self.config.security_mode.is_distance_bounded() && range.has_secure_session(),
+                ),
                 relay_detected: Some(false),
                 ..AntiSpoofSignals::default()
             }),
