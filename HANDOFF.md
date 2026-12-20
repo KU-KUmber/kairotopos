@@ -2,28 +2,30 @@
 
 Date: 2026-12-20 (day 2). Everything is pushed to `main`.
 
-## Current state — main @ 7115752, 425 tests green
+## Current state — main @ 8a1acc9, 473 tests green
 
 - Full gate: `cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ ·
-  `cargo test --workspace` ✓ (425 passed) · `cargo build --workspace --release` ✓.
-- **17 providers implemented** (all except `zk-location`):
-  qr-dynamic, gnss, ble, wifi, ip-net, cellular, baro, imu, ambient,
-  uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric.
-- **Wave-2 validated** (reviewer/security/tester) + fix batch applied (confidence caps ≤0.45,
-  tee-attest default confidence 0, VLC duration fix, UWB/CV freshness, p2p threshold_k≥2, …).
-- **FFI domain mapping implemented** (`crates/ffi`: uniffi mirrors for Challenge/Evidence/Payload/
-  Policy, conversions, sign/verify, GNSS callback bridge; legacy `new_challenge`/`totp`/`check_totp` kept).
-- **`docs/ZK-LOCATION.md`** — design for the last provider.
+  `cargo test --workspace` ✓ (473 passed) · `cargo build --workspace --release` ✓.
+- **All 18 providers implemented & validated**: qr-dynamic, gnss, ble, wifi, ip-net, cellular,
+  baro, imu, ambient, uwb, nfc, ultrasonic, vlc, cv, p2p-witness, tee-attest, biometric, zk-location.
+- **FFI domain mapping** implemented + validated (`crates/ffi`: mirrors, policy codec, sign/verify,
+  GNSS callback bridge, README).
+- **Research**: `docs/RESEARCH.md` (~840 lines, 265 links) + `docs/ZK-LOCATION.md` design.
+- Wave-2 + zk/FFI validator findings applied (confidence caps ≤0.45, tee-attest 0, VLC duration,
+  UWB/CV freshness, polygon_hash signed-zero, new_challenge Result, TOTP window bound, tests).
 
-## In progress (this session)
+## Next — research P0 (in progress)
 
-- `coder-zk` → implementing `crates/provider-zk-location` (PLONK/BLS12-381 via arkworks, per design).
-- `documenter` → updating `README.md` + `docs/PROVIDERS.md` for wave 2 + FFI.
+- `planner` is designing `docs/SERVER-VERIFICATION.md`: stateful server-authoritative verification
+  (ChallengeStore issue→consume, nonce/audience/policy binding, server-side evidence re-verification
+  hooks incl. ZkLocationVerifier, policy re-evaluation, degraded handling).
+- After the design: implement it in `crates/verifier` (+ `core`) with a coder, tests, validation.
 
-## Next
+## Remaining P0/P1 from docs/RESEARCH.md
 
-1. Integrate `provider-zk-location` + docs → full gate → commit/push.
-2. Review/validate `zk-location` + the FFI domain mapping (reviewer/security/tester).
-3. Remaining design follow-ups: server-side evidence re-verification (verifier crate),
-   `min_contributors` semantics, server-side IP/VPN verdict, NTAG 424 DNA AES-CMAC, FFI source
-   bridges for other providers (only GNSS bridge exists).
+- Hardware-bound signing key + server-side App Attest / Play Integrity verification.
+- JCS (RFC 8785) / COSE_Sign1 canonicalization instead of ad-hoc serde_json.
+- Confidence recalibration: GNSS 0.9, UWB 0.95 / NFC 0.95 claims; add structured signals
+  (relay_detected, distance_bounded, attestation_verified, liveness, injection).
+- UWB real STS session binding; NFC NTAG 424 DNA AES-CMAC (currently custom HMAC-SHA256).
+- FFI source bridges for providers other than GNSS (template exists).
