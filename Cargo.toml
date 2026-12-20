@@ -50,12 +50,12 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 uniffi = "0.33"
 
-kairotopos-core = { path = "crates/core" }
-kairotopos-geo = { path = "crates/geo" }
-kairotopos-totp = { path = "crates/totp" }
-kairotopos-provider-zk-location = { path = "crates/provider-zk-location" }
-kairotopos-provider-gnss = { path = "crates/provider-gnss" }
-kairotopos-verifier = { path = "crates/verifier" }
+kairotopos-core = { path = "crates/core", version = "0.1.1" }
+kairotopos-geo = { path = "crates/geo", version = "0.1.1" }
+kairotopos-totp = { path = "crates/totp", version = "0.1.1" }
+kairotopos-provider-zk-location = { path = "crates/provider-zk-location", version = "0.1.1" }
+kairotopos-provider-gnss = { path = "crates/provider-gnss", version = "0.1.1" }
+kairotopos-verifier = { path = "crates/verifier", version = "0.1.1" }
 
 [profile.release]
 lto = true

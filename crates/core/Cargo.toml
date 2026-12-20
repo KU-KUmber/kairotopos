@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["proof-of-presence", "presence", "authentication", "security", "ed25519"]
+categories = ["authentication", "cryptography", "security"]
 
 [dependencies]
 serde.workspace = true

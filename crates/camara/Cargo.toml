@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["camara", "gsma", "open-gateway", "device-location", "telecom"]
+categories = ["authentication", "network-programming"]
 rust-version.workspace = true
 
 [dependencies]

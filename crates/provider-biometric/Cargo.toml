@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["biometric", "device-ownership", "authentication", "ownership", "presence"]
+categories = ["authentication", "security"]
 rust-version.workspace = true
 
 [dependencies]

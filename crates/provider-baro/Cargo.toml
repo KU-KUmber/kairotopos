@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["barometer", "altitude", "pressure", "sensor", "presence"]
+categories = ["authentication", "hardware-support"]
 
 [dependencies]
 kairotopos-core.workspace = true

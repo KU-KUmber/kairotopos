@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["face-recognition", "liveness", "computer-vision", "biometric", "presence"]
+categories = ["authentication", "computer-vision"]
 rust-version.workspace = true
 
 [dependencies]

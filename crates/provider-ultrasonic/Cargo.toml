@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["ultrasonic", "audio", "proximity", "challenge-response", "presence"]
+categories = ["authentication", "hardware-support"]
 rust-version.workspace = true
 
 [dependencies]

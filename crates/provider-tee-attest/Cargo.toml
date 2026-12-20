@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["attestation", "app-attest", "play-integrity", "tee", "device-integrity"]
+categories = ["authentication", "security"]
 rust-version.workspace = true
 
 [dependencies]

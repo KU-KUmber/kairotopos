@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["verification", "server", "challenge-response", "replay-protection", "presence"]
+categories = ["authentication", "security"]
 
 [dependencies]
 kairotopos-core.workspace = true
@@ -15,6 +17,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 kairotopos-provider-zk-location.workspace = true
-kairotopos-provider-qr-dynamic = { path = "../provider-qr-dynamic" }
-kairotopos-provider-p2p-witness = { path = "../provider-p2p-witness" }
+kairotopos-provider-qr-dynamic = { path = "../provider-qr-dynamic", version = "0.1.1" }
+kairotopos-provider-p2p-witness = { path = "../provider-p2p-witness", version = "0.1.1" }
 ed25519-dalek.workspace = true

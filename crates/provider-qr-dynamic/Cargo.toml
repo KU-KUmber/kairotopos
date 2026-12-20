@@ -1,12 +1,14 @@
 [package]
 name = "kairotopos-provider-qr-dynamic"
-description = "Dynamic QR / TOTP presence provider for Kairotopos — anti-replay proof via a physically-scanned code."
+description = "Dynamic QR / TOTP presence provider for Kairotopos РІР‚вЂќ anti-replay proof via a physically-scanned code."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+keywords = ["qr-code", "totp", "challenge-response", "presence", "authentication"]
+categories = ["authentication", "security"]
 
 [dependencies]
 kairotopos-core.workspace = true
