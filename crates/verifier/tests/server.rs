@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use kairotopos_core::challenge::ChallengeBuilder;
-use kairotopos_core::evidence::{EvidenceVerdict, EvidenceVerifier};
+use kairotopos_core::evidence::{CorroborationSource, EvidenceVerdict, EvidenceVerifier};
 use kairotopos_core::policy::{policy_hash, Policy, Rule};
 use kairotopos_core::signer::Ed25519Signer;
 use kairotopos_core::types::{
@@ -1574,4 +1574,115 @@ fn server_rejects_zk_policy_with_forged_proof() {
         result.evidence_status[0].verdict,
         EvidenceVerdict::Fail(_)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Server-side corroboration sources (CAMARA DLV seam)
+// ---------------------------------------------------------------------------
+
+fn camara_policy() -> Policy {
+    Policy {
+        id: "p-camara".to_string(),
+        rule: Rule::provider("camara-dlv"),
+        threshold: Some(0.5),
+        fallbacks: Vec::new(),
+        min_contributors: None,
+        privacy_profile: None,
+    }
+}
+
+/// A mock server-side corroboration source: `confidence = None` means "no
+/// corroboration", `Some(c)` means it produces `camara-dlv` evidence at `c`.
+struct MockCorroborationSource {
+    confidence: Option<f64>,
+}
+
+impl CorroborationSource for MockCorroborationSource {
+    fn provider_id(&self) -> ProviderId {
+        "camara-dlv".to_string()
+    }
+
+    fn collect(
+        &self,
+        _subject: &str,
+        _action: &str,
+        _audience: &str,
+        challenge: &PresenceChallenge,
+    ) -> kairotopos_core::Result<Option<PresenceEvidence>> {
+        Ok(self.confidence.map(|confidence| PresenceEvidence {
+            provider_id: "camara-dlv".to_string(),
+            kind: EvidenceKind::NetworkLocation,
+            challenge_id: challenge.id.clone(),
+            nonce: challenge.nonce.clone(),
+            collected_at: NOW,
+            confidence,
+            raw: None,
+            anti_spoof: None,
+        }))
+    }
+}
+
+fn issue_camara() -> (Arc<InMemoryChallengeStore>, PresenceChallenge, Policy) {
+    let store = Arc::new(InMemoryChallengeStore::new());
+    let policy = camara_policy();
+    let issuer = ChallengeIssuer::new(store.clone()).with_now_ms(NOW);
+    let challenge = issuer
+        .issue(
+            SUBJECT,
+            ACTION,
+            &policy.id,
+            policy_hash(&policy).unwrap(),
+            AUDIENCE,
+            None,
+            Some(60_000),
+        )
+        .expect("issue challenge");
+    (store, challenge, policy)
+}
+
+#[test]
+fn camara_corroboration_is_injected_and_keeps_confidence() {
+    let signer = Ed25519Signer::generate(None);
+    let (store, challenge, policy) = issue_camara();
+    let mut registry = PolicyRegistry::new();
+    registry.register(policy);
+
+    // Client advisory payload: no `camara-dlv` evidence (the client has no such
+    // provider). The server injects it from the corroboration source.
+    let envelope = sign(
+        &payload(&challenge, PresenceDecision::Accepted, 0.0, vec![], false),
+        &signer,
+    );
+
+    let server = ServerVerifier::new(store, keys(&signer), registry)
+        .with_corroboration_source(Arc::new(MockCorroborationSource {
+            confidence: Some(0.75),
+        }))
+        .with_now_ms(NOW);
+    let result = server.verify(&envelope, &ctx()).unwrap();
+    assert!(result.valid);
+    assert_eq!(result.decision, PresenceDecision::Accepted);
+    // Server-computed confidence is preserved (not zeroed as a client hint).
+    assert!((result.confidence - 0.75).abs() < 1e-9);
+}
+
+#[test]
+fn camara_corroboration_absent_fails_closed() {
+    let signer = Ed25519Signer::generate(None);
+    let (store, challenge, policy) = issue_camara();
+    let mut registry = PolicyRegistry::new();
+    registry.register(policy);
+
+    let envelope = sign(
+        &payload(&challenge, PresenceDecision::Accepted, 0.0, vec![], false),
+        &signer,
+    );
+
+    // Source yields `Ok(None)`: the required factor is absent → rejected.
+    let server = ServerVerifier::new(store, keys(&signer), registry)
+        .with_corroboration_source(Arc::new(MockCorroborationSource { confidence: None }))
+        .with_now_ms(NOW);
+    let result = server.verify(&envelope, &ctx()).unwrap();
+    assert!(!result.valid);
+    assert_eq!(result.decision, PresenceDecision::Rejected);
 }

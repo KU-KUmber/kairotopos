@@ -11,6 +11,7 @@
 //! The contract references only core types, so provider crates can implement it
 //! without a dependency cycle and the server crate consumes it generically.
 
+use crate::error::Result;
 use crate::types::{PresenceChallenge, PresenceEvidence, PresencePayload, ProviderId};
 
 /// Outcome of a server-side evidence re-verification hook.
@@ -61,4 +62,30 @@ pub trait EvidenceVerifier: Send + Sync {
     ) -> EvidenceVerdict {
         self.verify(evidence, challenge)
     }
+}
+
+/// A server-side, independent evidence source (e.g. operator network data).
+///
+/// Unlike [`EvidenceVerifier`], which *re-checks* evidence the client already
+/// emitted, a [`CorroborationSource`] *produces* new evidence the client never
+/// saw. The server queries it between evidence re-verification and policy
+/// re-evaluation, and admits its result with the server-computed confidence
+/// (never zeroed as an unverified client hint).
+pub trait CorroborationSource: Send + Sync {
+    /// Stable provider id referenced by `Rule::provider(..)`, e.g. `"camara-dlv"`.
+    fn provider_id(&self) -> ProviderId;
+
+    /// Collect a fresh piece of server-authored evidence for this verification.
+    ///
+    /// `subject`/`action`/`audience` mirror the [`VerifyContext`] fields in the
+    /// server crate (kept as plain values here to avoid a `core → verifier`
+    /// dependency). `Ok(None)` means "no corroboration available" (not an error);
+    /// `Err` means the source failed and must be treated as unavailable.
+    fn collect(
+        &self,
+        subject: &str,
+        action: &str,
+        audience: &str,
+        challenge: &PresenceChallenge,
+    ) -> Result<Option<PresenceEvidence>>;
 }

@@ -308,6 +308,7 @@ pub enum EvidenceKind {
     TeeAttest,
     Biometric,
     ZkLocation,
+    NetworkLocation,
     Custom,
 }
 
@@ -332,6 +333,7 @@ impl From<EvidenceKind> for core::EvidenceKind {
             EvidenceKind::TeeAttest => Self::TeeAttest,
             EvidenceKind::Biometric => Self::Biometric,
             EvidenceKind::ZkLocation => Self::ZkLocation,
+            EvidenceKind::NetworkLocation => Self::NetworkLocation,
             EvidenceKind::Custom => Self::Custom,
         }
     }
@@ -358,6 +360,7 @@ impl From<core::EvidenceKind> for EvidenceKind {
             core::EvidenceKind::TeeAttest => Self::TeeAttest,
             core::EvidenceKind::Biometric => Self::Biometric,
             core::EvidenceKind::ZkLocation => Self::ZkLocation,
+            core::EvidenceKind::NetworkLocation => Self::NetworkLocation,
             core::EvidenceKind::Custom => Self::Custom,
         }
     }

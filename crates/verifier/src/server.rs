@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kairotopos_core::challenge::{system_time_ms, validate_challenge};
-use kairotopos_core::evidence::{EvidenceStatus, EvidenceVerdict, EvidenceVerifier};
+use kairotopos_core::evidence::{
+    CorroborationSource, EvidenceStatus, EvidenceVerdict, EvidenceVerifier,
+};
 use kairotopos_core::policy::PolicyEngine;
 use kairotopos_core::signer::{Ed25519Verifier, ED25519_ALGORITHM};
 use kairotopos_core::types::{
@@ -102,6 +104,7 @@ pub struct ServerVerifier {
     keys: Arc<dyn KeyRegistry>,
     policies: PolicyRegistry,
     evidence_verifiers: HashMap<ProviderId, Arc<dyn EvidenceVerifier>>,
+    corroboration_sources: Vec<Arc<dyn CorroborationSource>>,
     engine: PolicyEngine,
     max_clock_skew_ms: u64,
     allow_degraded: bool,
@@ -123,6 +126,7 @@ impl ServerVerifier {
             keys,
             policies,
             evidence_verifiers: HashMap::new(),
+            corroboration_sources: Vec::new(),
             engine: PolicyEngine::new(),
             max_clock_skew_ms: 0,
             allow_degraded: false,
@@ -141,6 +145,15 @@ impl ServerVerifier {
     pub fn with_evidence_verifier(mut self, verifier: Arc<dyn EvidenceVerifier>) -> Self {
         self.evidence_verifiers
             .insert(verifier.provider_id(), verifier);
+        self
+    }
+
+    /// Register a server-side corroboration source (e.g. CAMARA DLV). Its
+    /// evidence is injected between re-verification and re-evaluation with the
+    /// server-computed confidence — it is never treated as an unverified client
+    /// hint.
+    pub fn with_corroboration_source(mut self, source: Arc<dyn CorroborationSource>) -> Self {
+        self.corroboration_sources.push(source);
         self
     }
 
@@ -323,6 +336,25 @@ impl ServerVerifier {
                 provider_id: item.provider_id.clone(),
                 verdict,
             });
+        }
+
+        // 9b. Server-side corroboration: query independent network data and
+        //     insert it with its server-computed confidence. It is not a client
+        //     hint, so it is never zeroed. A source failure leaves the factor
+        //     absent (fail-closed: a policy that requires it will fail).
+        for source in &self.corroboration_sources {
+            match source.collect(
+                &ctx.subject,
+                &ctx.action,
+                &ctx.expected_audience,
+                &payload.challenge,
+            ) {
+                Ok(Some(corroboration)) => {
+                    evidence.insert(corroboration.provider_id.clone(), corroboration);
+                }
+                Ok(None) => {}
+                Err(_) => {}
+            }
         }
 
         // 10. Server policy re-evaluation (authoritative). Missing providers

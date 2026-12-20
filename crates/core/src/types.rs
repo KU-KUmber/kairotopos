@@ -40,6 +40,10 @@ pub enum EvidenceKind {
     TeeAttest,
     Biometric,
     ZkLocation,
+    /// Server-side network-location corroboration (e.g. CAMARA DLV). Produced
+    /// by the server via a [`crate::evidence::CorroborationSource`], never by a
+    /// client provider.
+    NetworkLocation,
     Custom,
 }
 

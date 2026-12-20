@@ -1380,6 +1380,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairotopos-camara"
+version = "0.1.0"
+dependencies = [
+ "kairotopos-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kairotopos-core"
 version = "0.1.0"
 dependencies = [
