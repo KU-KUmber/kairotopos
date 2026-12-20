@@ -211,7 +211,8 @@ pub use uwb::{
 };
 pub use wifi::{
     wifi_check_availability, wifi_request_permissions, wifi_verify, wifi_verify_with_config,
-    CallbackWifiSource, WifiAp, WifiProviderConfig, WifiRangingSecurity, WifiSourceCallback,
+    CallbackWifiSource, WifiAp, WifiProviderConfig, WifiRange, WifiRangingSecurity,
+    WifiSourceCallback,
 };
 
 use kairotopos_core::challenge::ChallengeBuilder;

@@ -119,6 +119,16 @@ pub struct WifiAp {
     pub rtt_distance_m: Option<f64>,
     /// Standard deviation of the RTT distance in meters, when reported.
     pub rtt_stddev_m: Option<f64>,
+    /// The security mode of the in-scan RTT measurement, when the platform
+    /// reports one. Absent ⇒ treated as unauthenticated FTM (fail-closed).
+    pub rtt_security: Option<WifiRangingSecurity>,
+}
+
+/// An actively-ranged distance together with the security mode that produced it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WifiRange {
+    pub distance_m: f64,
+    pub security: WifiRangingSecurity,
 }
 
 impl WifiAp {
@@ -148,9 +158,11 @@ pub trait WifiSource: Send + Sync {
     fn request_permissions(&self) -> PermissionReport;
     /// Observe the currently visible access points.
     fn scan(&self) -> Result<Vec<WifiAp>>;
-    /// Actively range one BSSID with 802.11mc FTM, returning its distance in
-    /// meters, or `Ok(None)` when ranging is unsupported or fails to resolve.
-    fn range(&self, bssid: Vec<u8>) -> Result<Option<f64>>;
+    /// Actively range one BSSID, returning its distance in meters **and the
+    /// security mode that produced it**, or `Ok(None)` when ranging is
+    /// unsupported or fails to resolve. The reported mode is the *actual* mode
+    /// the native layer used — the provider must not infer it from config.
+    fn range(&self, bssid: Vec<u8>) -> Result<Option<WifiRange>>;
 }
 
 /// Tunable thresholds for the Wi-Fi provider.
@@ -397,7 +409,7 @@ impl PresenceProvider for WifiPresenceProvider {
             return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
         }
 
-        let mut has_rtt = false;
+        let mut ranged_security: Option<WifiRangingSecurity> = None;
         for ap in trusted {
             // Structural sanity of a trusted AP.
             if !ap.rssi_plausible() || !ap.rtt_valid() {
@@ -410,13 +422,20 @@ impl PresenceProvider for WifiPresenceProvider {
                 return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
             }
 
-            // 802.11mc RTT: prefer an in-scan measurement, else actively range.
-            let rtt_distance = match ap.rtt_distance_m {
-                Some(distance) => Some(distance),
+            // RTT: prefer an in-scan measurement (with its reported mode, or
+            // unauthenticated FTM when the mode is absent), else actively range.
+            let measurement: Option<WifiRange> = match ap.rtt_distance_m {
+                Some(distance) => Some(WifiRange {
+                    distance_m: distance,
+                    security: ap
+                        .rtt_security
+                        .unwrap_or(WifiRangingSecurity::FtmUnauthenticated),
+                }),
                 None => self.source.range(ap.bssid.clone())?,
             };
 
-            if let Some(rtt_distance) = rtt_distance {
+            if let Some(measurement) = measurement {
+                let rtt_distance = measurement.distance_m;
                 if !rtt_distance.is_finite() || rtt_distance < 0.0 {
                     return Ok(self.evidence(challenge, now_ms, 0.0, None, None));
                 }
@@ -434,27 +453,19 @@ impl PresenceProvider for WifiPresenceProvider {
                         None,
                     ));
                 }
-                has_rtt = true;
+                ranged_security = Some(measurement.security);
             }
         }
 
-        // Confidence: passive RSSI-only evidence is capped at the RSSI cap; RTT
-        // corroboration raises it up to the `ranging_security`-dependent ceiling
-        // (only a distance-bounded mode reaches `base_confidence`; unauthenticated
-        // FTM / NAN RTT are capped at `RELAY_VULNERABLE_CONFIDENCE_CAP`).
-        let ceiling = self
-            .config
-            .ranging_security
-            .confidence_ceiling(self.config.base_confidence);
-        let confidence = if has_rtt {
-            ceiling
-        } else {
-            RSSI_ONLY_CONFIDENCE_CAP.min(ceiling)
+        // Confidence: passive RSSI-only evidence is capped at the RSSI cap; an
+        // RTT measurement raises it up to the **actual** mode's ceiling (not the
+        // config's declared mode). `distance_bounded` reflects the actual mode.
+        let confidence = match ranged_security {
+            Some(security) => security.confidence_ceiling(self.config.base_confidence),
+            None => RSSI_ONLY_CONFIDENCE_CAP.min(self.config.base_confidence),
         };
-
-        // `distance_bounded` is `Some(true)` only when a distance-bounded mode
-        // actually produced a distance measurement.
-        let distance_bounded = self.config.ranging_security.is_distance_bounded() && has_rtt;
+        let distance_bounded =
+            ranged_security.is_some_and(|security| security.is_distance_bounded());
         Ok(self.evidence(
             challenge,
             now_ms,

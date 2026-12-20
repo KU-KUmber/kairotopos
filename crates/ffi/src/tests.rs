@@ -1685,7 +1685,7 @@ const WIFI_BSSIDS: [[u8; 6]; 3] = [
 #[derive(Clone)]
 struct MockWifiSource {
     aps: Vec<WifiAp>,
-    range_distance: Option<f64>,
+    range_distance: Option<WifiRange>,
     scan_error: Option<String>,
     range_error: Option<String>,
     available: bool,
@@ -1733,7 +1733,7 @@ impl WifiSourceCallback for MockWifiSource {
         }
     }
 
-    fn range(&self, bssid: Vec<u8>) -> Result<Option<f64>, FfiError> {
+    fn range(&self, bssid: Vec<u8>) -> Result<Option<WifiRange>, FfiError> {
         self.range_calls.lock().unwrap().push(bssid);
         match &self.range_error {
             Some(message) => Err(FfiError::Provider(message.clone())),
@@ -1750,6 +1750,7 @@ fn wifi_ap(bssid: [u8; 6], rssi_dbm: i32, rtt_distance_m: Option<f64>) -> WifiAp
         frequency_mhz: 5_180,
         rtt_distance_m,
         rtt_stddev_m: Some(0.2),
+        rtt_security: None,
     }
 }
 

@@ -108,6 +108,30 @@ struct VerifyResponse {
 /// OAuth token refresh safety margin (ms).
 const TOKEN_SKEW_MS: u64 = 30_000;
 
+/// Upper bound on a cached token lifetime (seconds). A `expires_in` above this
+/// (or `0`) is treated as "no stated lifetime" and never cached.
+const MAX_TOKEN_TTL_SECONDS: u64 = 24 * 3600;
+
+/// Percent-encode a value for an `application/x-www-form-urlencoded` body
+/// (RFC 3986 unreserved characters are left as-is).
+fn percent_encode(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => {
+                out.push('%');
+                out.push(HEX[(byte >> 4) as usize] as char);
+                out.push(HEX[(byte & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
 /// Resolves a subject id to a phone number (MSISDN), or `None` when the number
 /// is unknown or the subject has not consented.
 pub type PhoneNumberResolver = dyn Fn(&str) -> Option<String> + Send + Sync;
@@ -156,31 +180,38 @@ impl CamaraDlvSource {
     }
 
     /// Acquire an OAuth access token, caching it until `expires_at - skew`.
+    ///
+    /// Single-flight: the cache lock is held across the fetch, so concurrent
+    /// `collect` calls share one token fetch instead of racing refreshes.
     fn access_token(&self) -> Result<String> {
         let now = self.now()?;
-        if let Some(cached) = self
-            .token_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
+        let mut guard = self.token_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = guard.as_ref() {
             if now.saturating_add(TOKEN_SKEW_MS) < cached.expires_at_ms {
                 return Ok(cached.access_token.clone());
             }
         }
         let token = self.fetch_token()?;
-        let expires_at_ms = now.saturating_add(token.expires_in.saturating_mul(1000));
-        *self.token_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(CachedToken {
-            access_token: token.access_token.clone(),
-            expires_at_ms,
-        });
+        // `expires_in == 0` (or an absurd/overflowing lifetime) is never cached:
+        // a token with no stated lifetime is treated as single-use, so we never
+        // store a "never expires" entry.
+        if token.expires_in > 0 && token.expires_in <= MAX_TOKEN_TTL_SECONDS {
+            let expires_at_ms = now.saturating_add(token.expires_in * 1000);
+            *guard = Some(CachedToken {
+                access_token: token.access_token.clone(),
+                expires_at_ms,
+            });
+        } else {
+            *guard = None;
+        }
         Ok(token.access_token)
     }
 
     fn fetch_token(&self) -> Result<TokenResponse> {
         let body = format!(
             "grant_type=client_credentials&client_id={}&client_secret={}",
-            self.config.client_id, self.config.client_secret
+            percent_encode(&self.config.client_id),
+            percent_encode(&self.config.client_secret)
         );
         let response = self.transport.post_json(
             &self.config.token_url,

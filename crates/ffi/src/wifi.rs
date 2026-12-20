@@ -45,7 +45,7 @@ use std::sync::Arc;
 use kairotopos_core::provider::PresenceProvider;
 use kairotopos_provider_wifi::{
     WifiAp as CoreWifiAp, WifiPresenceProvider, WifiProviderConfig as CoreWifiProviderConfig,
-    WifiRangingSecurity as CoreWifiRangingSecurity, WifiSource,
+    WifiRange as CoreWifiRange, WifiRangingSecurity as CoreWifiRangingSecurity, WifiSource,
 };
 
 use crate::bridge::{prepare_challenge, provider_error, AvailabilityReport, PermissionReport};
@@ -73,6 +73,15 @@ pub struct WifiAp {
     pub rtt_distance_m: Option<f64>,
     /// Standard deviation of the RTT distance in meters, when reported.
     pub rtt_stddev_m: Option<f64>,
+    /// The security mode of the in-scan RTT measurement, when reported.
+    pub rtt_security: Option<WifiRangingSecurity>,
+}
+
+/// FFI mirror of `kairotopos_provider_wifi::WifiRange`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct WifiRange {
+    pub distance_m: f64,
+    pub security: WifiRangingSecurity,
 }
 
 impl WifiAp {
@@ -85,6 +94,7 @@ impl WifiAp {
             frequency_mhz: self.frequency_mhz,
             rtt_distance_m: self.rtt_distance_m,
             rtt_stddev_m: self.rtt_stddev_m,
+            rtt_security: self.rtt_security.map(WifiRangingSecurity::to_core),
         }
     }
 
@@ -97,6 +107,7 @@ impl WifiAp {
             frequency_mhz: ap.frequency_mhz,
             rtt_distance_m: ap.rtt_distance_m,
             rtt_stddev_m: ap.rtt_stddev_m,
+            rtt_security: ap.rtt_security.map(WifiRangingSecurity::from_core),
         }
     }
 }
@@ -256,11 +267,12 @@ pub trait WifiSourceCallback: Send + Sync {
     /// Observe the currently visible access points; `Err` only for an
     /// operational sensor failure.
     fn scan(&self) -> Result<Vec<WifiAp>, FfiError>;
-    /// Actively range one BSSID with 802.11mc FTM.
+    /// Actively range one BSSID, returning the distance **and the security mode
+    /// that produced it**.
     ///
-    /// `Ok(None)` = ranging unsupported or did not resolve; `Ok(Some(meters))`
-    /// = measured distance; `Err` = operational failure.
-    fn range(&self, bssid: Vec<u8>) -> Result<Option<f64>, FfiError>;
+    /// `Ok(None)` = ranging unsupported or did not resolve; `Ok(Some(range))` =
+    /// measured distance + mode; `Err` = operational failure.
+    fn range(&self, bssid: Vec<u8>) -> Result<Option<WifiRange>, FfiError>;
 }
 
 /// Adapter implementing the provider crate's `WifiSource` trait by forwarding
@@ -293,10 +305,15 @@ impl WifiSource for CallbackWifiSource {
         Ok(aps.into_iter().map(|ap| ap.to_core()).collect())
     }
 
-    fn range(&self, bssid: Vec<u8>) -> kairotopos_core::Result<Option<f64>> {
-        self.callback
+    fn range(&self, bssid: Vec<u8>) -> kairotopos_core::Result<Option<CoreWifiRange>> {
+        let range = self
+            .callback
             .range(bssid)
-            .map_err(|error| provider_error("wifi", error))
+            .map_err(|error| provider_error("wifi", error))?;
+        Ok(range.map(|range| CoreWifiRange {
+            distance_m: range.distance_m,
+            security: range.security.to_core(),
+        }))
     }
 }
 

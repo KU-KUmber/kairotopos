@@ -208,17 +208,14 @@ impl From<&CoreBleAdvertisement> for BleAdvertisement {
 
 /// FFI mirror of `kairotopos_provider_ble::BleRangingSecurity`.
 ///
-/// Only [`BleRangingSecurity::ChannelSounding`] is distance-bounded and may reach
-/// the full `base_confidence`; passive RSSI and GATT challenge-response are
-/// relayable and capped at `0.45`.
+/// No BLE mode is currently distance-bounded; both passive RSSI and GATT
+/// challenge-response are relayable and capped at `0.45`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BleRangingSecurity {
     /// Passive RSSI proximity hint.
     Passive,
     /// GATT challenge-response (secret possession, not a distance bound).
     GattChallengeResponse,
-    /// BLE Channel Sounding (distance-bounded).
-    ChannelSounding,
 }
 
 impl BleRangingSecurity {
@@ -226,7 +223,6 @@ impl BleRangingSecurity {
         match self {
             Self::Passive => CoreBleRangingSecurity::Passive,
             Self::GattChallengeResponse => CoreBleRangingSecurity::GattChallengeResponse,
-            Self::ChannelSounding => CoreBleRangingSecurity::ChannelSounding,
         }
     }
 
@@ -234,7 +230,6 @@ impl BleRangingSecurity {
         match mode {
             CoreBleRangingSecurity::Passive => Self::Passive,
             CoreBleRangingSecurity::GattChallengeResponse => Self::GattChallengeResponse,
-            CoreBleRangingSecurity::ChannelSounding => Self::ChannelSounding,
         }
     }
 }

@@ -196,16 +196,31 @@ pub fn extract_public_key(cert_der: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Recursively verify an X.509 chain `x5c` (leaf first) up to a pinned root.
 ///
-/// Each certificate's signature is checked against its issuer (the next entry
-/// in `x5c`), and the final entry must either *be* a pinned root or be signed
-/// by one. RSA-signed chain elements are **fail-closed** (not yet implemented),
-/// so a chain containing them is rejected rather than accepted.
+/// Each certificate's signature (ECDSA or RSA-SHA256) is checked against its
+/// issuer (the next entry in `x5c`), its validity period is checked against the
+/// system clock, and the final entry must either *be* a pinned root or be signed
+/// by one.
 pub fn verify_cert_chain(x5c: &[Vec<u8>], roots: &[Vec<u8>]) -> Result<(), String> {
+    let now_ms =
+        kairotopos_core::challenge::system_time_ms().map_err(|e| format!("system clock: {e}"))?;
+    verify_cert_chain_at(x5c, roots, now_ms)
+}
+
+/// Like [`verify_cert_chain`], with an explicit `now_ms` for deterministic tests.
+pub fn verify_cert_chain_at(x5c: &[Vec<u8>], roots: &[Vec<u8>], now_ms: u64) -> Result<(), String> {
     if roots.is_empty() {
         return Err("no pinned Apple root certificates".to_string());
     }
     if x5c.is_empty() {
         return Err("empty x5c chain".to_string());
+    }
+
+    for der in x5c {
+        let (_, cert) =
+            X509Certificate::from_der(der).map_err(|e| format!("chain certificate DER: {e}"))?;
+        if !cert_time_valid(&cert, now_ms) {
+            return Err("certificate is outside its validity period".to_string());
+        }
     }
 
     for window in x5c.windows(2) {
@@ -221,6 +236,13 @@ pub fn verify_cert_chain(x5c: &[Vec<u8>], roots: &[Vec<u8>]) -> Result<(), Strin
         }
     }
     Err("chain does not anchor to a pinned Apple root".to_string())
+}
+
+/// Whether a certificate's `notBefore`/`notAfter` window contains `now_ms`.
+fn cert_time_valid(cert: &X509Certificate<'_>, now_ms: u64) -> bool {
+    let now_sec = (now_ms / 1000) as i64;
+    let validity = cert.validity();
+    now_sec >= validity.not_before.timestamp() && now_sec <= validity.not_after.timestamp()
 }
 
 /// Verify `child`'s certificate signature using `issuer`'s public key.

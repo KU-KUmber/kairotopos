@@ -52,8 +52,8 @@ pub mod verifier;
 
 pub use appattest::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
-    parse_authenticator_data, verify_assertion_signature, verify_cert_chain, AppAttestAssertion,
-    AppAttestAttestation, AuthenticatorData,
+    parse_authenticator_data, verify_assertion_signature, verify_cert_chain, verify_cert_chain_at,
+    AppAttestAssertion, AppAttestAttestation, AuthenticatorData,
 };
 pub use devicecheck::{
     DeviceCheckReceipt, DeviceCheckReceiptType, DeviceCheckReceiptVerifier, DeviceCheckTransport,

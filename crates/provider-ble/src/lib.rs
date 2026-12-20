@@ -1,9 +1,8 @@
 //! # kairotopos-provider-ble
 //!
 //! BLE presence provider: proves a trusted beacon is physically nearby, either
-//! passively (advertisement RSSI → distance), via a GATT challenge-response
-//! (possession of a shared secret — **not** a distance bound), or via BLE
-//! Channel Sounding (distance-bounded).
+//! passively (advertisement RSSI → distance) or via a GATT challenge-response
+//! (possession of a shared secret — **not** a distance bound).
 //!
 //! The provider is **pure logic**: it consumes advertisements through the
 //! [`BleSource`] trait, which the native/FFI layer implements. A passive
@@ -11,9 +10,9 @@
 //! [`BleProviderConfig::passive_confidence_cap`]. A beacon that answers a GATT
 //! challenge-response proves possession of a shared secret, but a relay adds
 //! well under the latency budget, so GATT is capped at
-//! [`RELAY_VULNERABLE_CONFIDENCE_CAP`] and is **not** relay-resistant. Only
-//! [`BleRangingSecurity::ChannelSounding`] reports `distance_bounded = Some(true)`
-//! and reaches [`BleProviderConfig::base_confidence`].
+//! [`RELAY_VULNERABLE_CONFIDENCE_CAP`] and is **not** relay-resistant. No BLE
+//! mode currently reports `distance_bounded = Some(true)`; BLE Channel Sounding
+//! is a future path that requires a real native source.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,10 +39,12 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// How BLE ranging is performed, and therefore how much it proves.
 ///
-/// Only [`BleRangingSecurity::ChannelSounding`] provides PHY-level distance
-/// bounding and may reach the full `base_confidence`; passive RSSI and GATT
-/// challenge-response are relayable and capped at
-/// [`RELAY_VULNERABLE_CONFIDENCE_CAP`].
+/// **No BLE mode is currently distance-bounded**: passive RSSI and GATT
+/// challenge-response are both relayable and capped at
+/// [`RELAY_VULNERABLE_CONFIDENCE_CAP`]. BLE 6.x Channel Sounding is not yet
+/// wired to a native source, so there is no `ChannelSounding` variant here —
+/// adding one before the source can actually measure a channel-sounding
+/// distance would fabricate a `distance_bounded = true` claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BleRangingSecurity {
     /// Passive RSSI proximity hint (spoofable/amplifiable).
@@ -52,23 +53,20 @@ pub enum BleRangingSecurity {
     /// distance bound (a relay adds well under the latency budget).
     #[default]
     GattChallengeResponse,
-    /// BLE 6.x Channel Sounding (PBR + RTT): distance-bounded.
-    ChannelSounding,
 }
 
 impl BleRangingSecurity {
-    /// Whether this mode provides PHY-level distance bounding.
+    /// Whether this mode provides PHY-level distance bounding. Always `false`
+    /// until a real channel-sounding source lands.
     pub fn is_distance_bounded(self) -> bool {
-        matches!(self, BleRangingSecurity::ChannelSounding)
+        false
     }
 
-    /// The confidence ceiling for this mode.
+    /// The confidence ceiling for this mode. Always capped at
+    /// [`RELAY_VULNERABLE_CONFIDENCE_CAP`] until a distance-bounded mode exists.
     fn confidence_ceiling(self, base_confidence: f64) -> f64 {
-        if self.is_distance_bounded() {
-            base_confidence
-        } else {
-            base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
-        }
+        let _ = self;
+        base_confidence.min(RELAY_VULNERABLE_CONFIDENCE_CAP)
     }
 }
 

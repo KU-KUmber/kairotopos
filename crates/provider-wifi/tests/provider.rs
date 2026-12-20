@@ -6,13 +6,13 @@ use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresencePr
 use kairotopos_core::types::PresenceChallenge;
 use kairotopos_core::Result;
 use kairotopos_provider_wifi::{
-    WifiAp, WifiPresenceProvider, WifiProviderConfig, WifiRangingSecurity, WifiSource,
+    WifiAp, WifiPresenceProvider, WifiProviderConfig, WifiRange, WifiRangingSecurity, WifiSource,
 };
 use serde_json::Value;
 
 struct MockWifiSource {
     aps: Vec<WifiAp>,
-    ranges: HashMap<Vec<u8>, f64>,
+    ranges: HashMap<Vec<u8>, WifiRange>,
 }
 
 impl WifiSource for MockWifiSource {
@@ -28,7 +28,7 @@ impl WifiSource for MockWifiSource {
         Ok(self.aps.clone())
     }
 
-    fn range(&self, bssid: Vec<u8>) -> Result<Option<f64>> {
+    fn range(&self, bssid: Vec<u8>) -> Result<Option<WifiRange>> {
         Ok(self.ranges.get(&bssid).copied())
     }
 }
@@ -45,6 +45,7 @@ fn ap(bssid: [u8; 6], rssi_dbm: i32) -> WifiAp {
         frequency_mhz: 2412,
         rtt_distance_m: None,
         rtt_stddev_m: None,
+        rtt_security: None,
     }
 }
 
@@ -61,7 +62,7 @@ fn config(trusted_bssids: Vec<Vec<u8>>) -> WifiProviderConfig {
 
 fn provider_with(
     aps: Vec<WifiAp>,
-    ranges: HashMap<Vec<u8>, f64>,
+    ranges: HashMap<Vec<u8>, WifiRange>,
     config: WifiProviderConfig,
 ) -> WifiPresenceProvider {
     WifiPresenceProvider::new(Arc::new(MockWifiSource { aps, ranges }))
@@ -176,7 +177,13 @@ fn active_range_is_measured_but_capped_for_unauthenticated_ftm() {
     // Unauthenticated FTM is still relayable, so confidence is capped at 0.45.
     let aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
     let mut ranges = HashMap::new();
-    ranges.insert(B1.to_vec(), 6.0);
+    ranges.insert(
+        B1.to_vec(),
+        WifiRange {
+            distance_m: 6.0,
+            security: WifiRangingSecurity::FtmUnauthenticated,
+        },
+    );
     let p = provider_with(aps, ranges, config(trusted()));
     let evidence = p.verify(&challenge()).unwrap();
     assert_eq!(evidence.confidence, 0.45);
@@ -189,12 +196,13 @@ fn active_range_is_measured_but_capped_for_unauthenticated_ftm() {
 #[test]
 fn secure_ftm_reaches_base_confidence_and_is_distance_bounded() {
     let mut c = config(trusted());
-    c.ranging_security = WifiRangingSecurity::SecureFtm80211az;
     c.base_confidence = 0.85;
     let mut aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
     for a in &mut aps {
         a.rtt_distance_m = Some(5.0);
         a.rtt_stddev_m = Some(0.5);
+        // The actual measurement mode is reported by the source (secure FTM).
+        a.rtt_security = Some(WifiRangingSecurity::SecureFtm80211az);
     }
     let p = provider_with(aps, HashMap::new(), c);
     let evidence = p.verify(&challenge()).unwrap();
@@ -208,9 +216,8 @@ fn secure_ftm_reaches_base_confidence_and_is_distance_bounded() {
 #[test]
 fn unauthenticated_ftm_caps_at_0_45_even_with_high_base_confidence() {
     // Even when the operator raises `base_confidence`, an unauthenticated mode is
-    // hard-capped at 0.45.
+    // hard-capped at 0.45 (the in-scan RTT reports no secure mode).
     let mut c = config(trusted());
-    c.ranging_security = WifiRangingSecurity::FtmUnauthenticated;
     c.base_confidence = 0.85;
     let mut aps = vec![ap(B1, -60), ap(B2, -60), ap(B3, -60)];
     for a in &mut aps {
