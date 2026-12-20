@@ -20,5 +20,6 @@ sha2 = { version = "0.10", features = ["oid"] }
 x509-parser = "0.16"
 
 [dev-dependencies]
+const-oid = "0.9"
 rand.workspace = true
 x509-cert = { version = "0.2", features = ["builder"] }

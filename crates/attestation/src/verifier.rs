@@ -27,8 +27,13 @@ use crate::appattest::{
     extract_nonce_extension, extract_public_key, parse_assertion, parse_attestation,
     parse_authenticator_data, verify_assertion_signature, verify_cert_chain,
 };
+use crate::devicecheck::DeviceCheckReceiptVerifier;
+use crate::eat::EarAppraisal;
+use crate::jwks::JwksProvider;
 use crate::keystore::{AppAttestKeyStore, CounterError, RevocationList};
-use crate::play_integrity::{parse_claims, parse_jws, verify_es256, verify_rs256};
+use crate::play_integrity::{
+    parse_claims, parse_jws, verify_es256, verify_rs256, ParsedJws, PlayIntegrityClaims,
+};
 use crate::trust::TrustAnchorProvider;
 
 /// The future-clock tolerance (ms) for Play Integrity `timestampMillis`.
@@ -48,6 +53,7 @@ pub struct AppAttestVerifier {
     anchors: Arc<dyn TrustAnchorProvider>,
     rp_id: String,
     revocation_list: Option<Arc<dyn RevocationList>>,
+    devicecheck: Option<Arc<DeviceCheckReceiptVerifier>>,
 }
 
 impl AppAttestVerifier {
@@ -61,12 +67,28 @@ impl AppAttestVerifier {
             anchors,
             rp_id: rp_id.into(),
             revocation_list: None,
+            devicecheck: None,
         }
     }
 
     /// Consult a [`RevocationList`] before accepting any assertion.
     pub fn with_revocation_list(mut self, revocation_list: Arc<dyn RevocationList>) -> Self {
         self.revocation_list = Some(revocation_list);
+        self
+    }
+
+    /// Require the online DeviceCheck receipt check for every attestation
+    /// registration (see [`DeviceCheckReceiptVerifier`]).
+    ///
+    /// When configured, [`Self::verify_attestation`] rejects an attestation that
+    /// carries no `attStmt.receipt`, one whose receipt exchange fails (including
+    /// the fail-closed [`DeviceCheckReceiptVerifier::fail_closed`] stub), or one
+    /// whose receipt does not bind to this app / `clientDataHash` / attested
+    /// key — and the key is **not** registered. When not configured, the
+    /// verifier stays in its offline mode and does not inspect the receipt.
+    /// Assertion verification is unaffected either way.
+    pub fn with_devicecheck(mut self, verifier: Arc<DeviceCheckReceiptVerifier>) -> Self {
+        self.devicecheck = Some(verifier);
         self
     }
 
@@ -122,6 +144,21 @@ impl AppAttestVerifier {
                 "App Attest counter regressed: {presented} <= {current}"
             )),
         }
+    }
+
+    /// Verify a single assertion and return the server's EAR-shaped appraisal
+    /// (see [`crate::eat`]).
+    ///
+    /// The appraisal's `verified` flag matches the verdict; EAT claims record
+    /// `ueid` = `key_id` and `eat_nonce` = the hex-encoded `clientDataHash`.
+    pub fn verify_assertion_appraisal(
+        &self,
+        key_id: &str,
+        client_data_hash: &[u8; 32],
+        assertion_bytes: &[u8],
+    ) -> EarAppraisal {
+        let verdict = self.verify_assertion(key_id, client_data_hash, assertion_bytes);
+        EarAppraisal::from_app_attest(key_id, client_data_hash, &verdict)
     }
 
     /// Verify an App Attest **attestation** object and, on success, register the
@@ -180,6 +217,21 @@ impl AppAttestVerifier {
             Ok(public_key) => public_key,
             Err(e) => return EvidenceVerdict::Fail(format!("credential public key: {e}")),
         };
+
+        // Optional online DeviceCheck receipt check. When configured, a missing
+        // or unbound receipt is a hard reject and the key is never registered;
+        // the fail-closed stub transport rejects every receipt.
+        if let Some(devicecheck) = &self.devicecheck {
+            let Some(receipt) = attestation.receipt.as_deref() else {
+                return EvidenceVerdict::Fail(
+                    "App Attest attestation has no DeviceCheck receipt".to_string(),
+                );
+            };
+            if let Err(e) = devicecheck.verify_receipt(receipt, client_data_hash, &public_key) {
+                return EvidenceVerdict::Fail(format!("DeviceCheck receipt: {e}"));
+            }
+        }
+
         if let Err(e) = self.store.register(key_id.to_string(), public_key, 0) {
             return EvidenceVerdict::Fail(format!("key registration: {e}"));
         }
@@ -244,9 +296,11 @@ impl EvidenceVerifier for AppAttestVerifier {
     }
 }
 
-/// Verifies Google Play Integrity responses against pinned keys.
+/// Verifies Google Play Integrity responses against pinned keys and, optionally,
+/// a rotating JWKS source.
 pub struct PlayIntegrityVerifier {
     anchors: Arc<dyn TrustAnchorProvider>,
+    jwks: Option<Arc<dyn JwksProvider>>,
     package_name: String,
     max_age_ms: i64,
     now_ms: Option<i64>,
@@ -256,10 +310,23 @@ impl PlayIntegrityVerifier {
     pub fn new(anchors: Arc<dyn TrustAnchorProvider>, package_name: impl Into<String>) -> Self {
         Self {
             anchors,
+            jwks: None,
             package_name: package_name.into(),
             max_age_ms: 60_000,
             now_ms: None,
         }
+    }
+
+    /// Supply a rotating JWKS source in addition to the pinned anchors.
+    ///
+    /// Pinned keys keep working and remain the offline fallback. When a token's
+    /// `kid` is not found in the available keys, the verifier asks the provider
+    /// to [`JwksProvider::refresh_keys`] once for rotation and retries. Unknown
+    /// `kid`s, empty key sets, and a failed fetch/refresh with no pinned match
+    /// all fail closed.
+    pub fn with_jwks(mut self, jwks: Arc<dyn JwksProvider>) -> Self {
+        self.jwks = Some(jwks);
+        self
     }
 
     /// Cap the accepted `requestDetails.timestampMillis` age. Default `60_000` ms.
@@ -286,88 +353,54 @@ impl PlayIntegrityVerifier {
     }
 
     /// Verify a Play Integrity JWS, binding it to the expected `requestHash`.
+    ///
+    /// This is the `EvidenceVerdict`-shaped entry point; use
+    /// [`Self::verify_response_claims`] to get the parsed claims on success or
+    /// [`Self::verify_response_appraisal`] for the EAR-shaped appraisal.
     pub fn verify_response(&self, jws: &str, expected_request_hash: &str) -> EvidenceVerdict {
-        let parsed = match parse_jws(jws) {
-            Ok(parsed) => parsed,
-            Err(e) => return EvidenceVerdict::Fail(format!("Play Integrity JWS: {e}")),
-        };
-
-        // ES256 and RS256 are supported; any other alg is rejected.
-        let alg = parsed
-            .header
-            .get("alg")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let keys: Vec<(String, Vec<u8>)> = match alg {
-            "ES256" => self.anchors.google_p256_keys(),
-            "RS256" => self.anchors.google_rsa_keys(),
-            other => {
-                return EvidenceVerdict::Fail(format!("unsupported Play Integrity alg {other:?}"));
-            }
-        };
-        let verifier: fn(&[u8], &[u8], &[u8]) -> bool = match alg {
-            "ES256" => verify_es256,
-            _ => verify_rs256,
-        };
-
-        // `kid` selects the pinned key; with an empty kid every pinned key is
-        // tried (never a silent first-match). A kid with no pinned match fails.
-        let kid = parsed
-            .header
-            .get("kid")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let candidates: Vec<&(String, Vec<u8>)> = if kid.is_empty() {
-            keys.iter().collect()
-        } else {
-            keys.iter()
-                .filter(|(pinned_kid, _)| pinned_kid == kid)
-                .collect()
-        };
-        if candidates.is_empty() {
-            return EvidenceVerdict::Fail("no pinned Google key matches the kid".to_string());
+        match self.verify_response_claims(jws, expected_request_hash) {
+            Ok(_) => EvidenceVerdict::Pass,
+            Err(reason) => EvidenceVerdict::Fail(reason),
         }
-        let verified = candidates
-            .iter()
-            .any(|(_, public_key)| verifier(public_key, &parsed.signing_input, &parsed.signature));
-        if !verified {
-            return EvidenceVerdict::Fail(
-                "Play Integrity signature verification failed".to_string(),
-            );
-        }
+    }
 
-        let claims = match parse_claims(&parsed.payload) {
-            Ok(claims) => claims,
-            Err(e) => return EvidenceVerdict::Fail(format!("Play Integrity claims: {e}")),
-        };
+    /// Verify a Play Integrity JWS and return its parsed claims.
+    ///
+    /// Any failure — malformed JWS, unsupported `alg`, no matching key (pinned
+    /// or JWKS), a JWKS fetch/refresh failure, bad signature, missing claims,
+    /// wrong `requestHash`/package, stale/future timestamp, or an insufficient
+    /// app/device verdict — is an `Err` (fail-closed).
+    pub fn verify_response_claims(
+        &self,
+        jws: &str,
+        expected_request_hash: &str,
+    ) -> Result<PlayIntegrityClaims, String> {
+        let parsed = parse_jws(jws).map_err(|e| format!("Play Integrity JWS: {e}"))?;
+        self.verify_signature(&parsed)?;
+
+        let claims =
+            parse_claims(&parsed.payload).map_err(|e| format!("Play Integrity claims: {e}"))?;
         if claims.request_hash != expected_request_hash {
-            return EvidenceVerdict::Fail("Play Integrity requestHash mismatch".to_string());
+            return Err("Play Integrity requestHash mismatch".to_string());
         }
         if claims.package_name != self.package_name {
-            return EvidenceVerdict::Fail(format!(
+            return Err(format!(
                 "Play Integrity package mismatch: {:?} != {:?}",
                 claims.package_name, self.package_name
             ));
         }
         // Freshness: `requestDetails.timestampMillis` within `max_age_ms`, with a
         // small future skew; a clock failure fails closed (never open).
-        let now = match self.current_now() {
-            Ok(now) => now,
-            Err(e) => return EvidenceVerdict::Fail(e),
-        };
+        let now = self.current_now()?;
         let age = now - claims.timestamp_ms;
         if age < -PLAY_INTEGRITY_FUTURE_SKEW_MS {
-            return EvidenceVerdict::Fail(
-                "Play Integrity timestamp too far in the future".to_string(),
-            );
+            return Err("Play Integrity timestamp too far in the future".to_string());
         }
         if age > self.max_age_ms {
-            return EvidenceVerdict::Fail(
-                "Play Integrity timestamp outside the allowed window".to_string(),
-            );
+            return Err("Play Integrity timestamp outside the allowed window".to_string());
         }
         if claims.app_verdict != "PLAY_RECOGNIZED" {
-            return EvidenceVerdict::Fail(format!(
+            return Err(format!(
                 "Play Integrity app verdict {:?}",
                 claims.app_verdict
             ));
@@ -377,11 +410,109 @@ impl PlayIntegrityVerifier {
             .iter()
             .any(|v| v == "MEETS_DEVICE_INTEGRITY" || v == "MEETS_STRONG_INTEGRITY");
         if !meets_integrity {
-            return EvidenceVerdict::Fail(
-                "Play Integrity device does not meet integrity".to_string(),
-            );
+            return Err("Play Integrity device does not meet integrity".to_string());
         }
-        EvidenceVerdict::Pass
+        Ok(claims)
+    }
+
+    /// Verify a Play Integrity JWS and return the server's EAR-shaped appraisal
+    /// (see [`crate::eat`]).
+    ///
+    /// The appraisal is always returned: on failure it carries `verified: false`
+    /// and an all-`unknown` trustworthiness vector. Claims are attached when the
+    /// JWS payload parsed, even if the signature/binding/verdict checks failed;
+    /// `verified` is the authoritative flag. On such a failed appraisal,
+    /// `claims.eat_nonce` is the expected server-side binding that was checked
+    /// (it may differ from the unverified token's own `requestHash`).
+    pub fn verify_response_appraisal(
+        &self,
+        jws: &str,
+        expected_request_hash: &str,
+    ) -> EarAppraisal {
+        let verdict = self.verify_response(jws, expected_request_hash);
+        let parsed_claims = parse_jws(jws)
+            .ok()
+            .and_then(|parsed| parse_claims(&parsed.payload).ok());
+        match parsed_claims {
+            Some(claims) => {
+                EarAppraisal::from_play_integrity(&claims, expected_request_hash, &verdict)
+            }
+            None => EarAppraisal::unverified(match &verdict {
+                EvidenceVerdict::Fail(reason) => reason.clone(),
+                _ => "Play Integrity response could not be parsed as claims".to_string(),
+            }),
+        }
+    }
+
+    /// Verify the JWS signature against the pinned anchors and, when configured,
+    /// the rotating JWKS source.
+    ///
+    /// `kid` selects the candidate keys; with an empty `kid` every key of the
+    /// token's algorithm is tried (never a silent first-match). An unknown
+    /// `kid` triggers one JWKS refresh, and only when a JWKS provider is
+    /// configured and the current fetch succeeded. Anything else fails closed.
+    fn verify_signature(&self, parsed: &ParsedJws) -> Result<(), String> {
+        let alg = parsed
+            .header
+            .get("alg")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if alg != "ES256" && alg != "RS256" {
+            return Err(format!("unsupported Play Integrity alg {alg:?}"));
+        }
+        let verifier: fn(&[u8], &[u8], &[u8]) -> bool = if alg == "ES256" {
+            verify_es256
+        } else {
+            verify_rs256
+        };
+        let kid = parsed
+            .header
+            .get("kid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        // Pinned keys are always available and remain the offline fallback.
+        let mut candidates = matching_keys(&pinned_keys(self.anchors.as_ref(), alg), kid);
+
+        // JWKS snapshot (if configured). A fetch error is tolerated only if a
+        // pinned key ends up verifying the token.
+        let mut jwks_error: Option<String> = None;
+        if let Some(provider) = &self.jwks {
+            match provider.current_keys() {
+                Ok(key_set) => candidates.extend(matching_keys(key_set.keys_for_alg(alg), kid)),
+                Err(e) => jwks_error = Some(e),
+            }
+        }
+
+        if candidates.is_empty() {
+            if let Some(e) = jwks_error {
+                return Err(format!("Play Integrity JWKS unavailable: {e}"));
+            }
+            // A non-empty `kid` with no matching key may be a key Google rotated
+            // in after the cache was filled: ask for one refresh and retry.
+            if let (Some(provider), false) = (&self.jwks, kid.is_empty()) {
+                let refreshed = provider
+                    .refresh_keys()
+                    .map_err(|e| format!("Play Integrity JWKS refresh failed: {e}"))?;
+                candidates = matching_keys(refreshed.keys_for_alg(alg), kid);
+                if candidates.is_empty() {
+                    return Err(format!(
+                        "no Play Integrity key matches kid {kid:?} after JWKS refresh"
+                    ));
+                }
+            } else {
+                return Err("no Play Integrity key matches the kid".to_string());
+            }
+        }
+
+        let verified = candidates
+            .iter()
+            .any(|(_, public_key)| verifier(public_key, &parsed.signing_input, &parsed.signature));
+        if verified {
+            Ok(())
+        } else {
+            Err("Play Integrity signature verification failed".to_string())
+        }
     }
 
     fn verify_evidence(
@@ -415,6 +546,25 @@ impl PlayIntegrityVerifier {
         let canonical = canonicalize_payload(payload)?;
         Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes())))
     }
+}
+
+/// Pinned keys for `alg` from the anchors.
+fn pinned_keys(anchors: &dyn TrustAnchorProvider, alg: &str) -> Vec<(String, Vec<u8>)> {
+    match alg {
+        "ES256" => anchors.google_p256_keys(),
+        "RS256" => anchors.google_rsa_keys(),
+        _ => Vec::new(),
+    }
+}
+
+/// Keys matching `kid`. An empty `kid` returns every key (tried one by one,
+/// never a silent first-match). An unknown `kid` yields an empty candidate
+/// list, which the caller treats as fail-closed.
+fn matching_keys(keys: &[(String, Vec<u8>)], kid: &str) -> Vec<(String, Vec<u8>)> {
+    keys.iter()
+        .filter(|(candidate, _)| kid.is_empty() || candidate == kid)
+        .cloned()
+        .collect()
 }
 
 impl EvidenceVerifier for PlayIntegrityVerifier {

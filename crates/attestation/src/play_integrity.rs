@@ -2,11 +2,11 @@
 //!
 //! The response is a JWS (compact form): `base64url(header).base64url(payload)
 //! .base64url(signature)`. Google signs with ES256 and RS256; both are verified
-//! against pinned keys, and the `deviceIntegrity`/`appIntegrity` verdicts plus
-//! the `requestHash` binding are read.
-//!
-//! **Deferred** (see crate docs): Google's JWKS rotation; operators pin keys
-//! through [`crate::trust::TrustAnchorProvider`].
+//! against pinned keys and/or a rotating [`crate::JwksProvider`] by
+//! [`crate::PlayIntegrityVerifier`], and the
+//! `deviceIntegrity`/`appIntegrity` verdicts plus the `requestHash` binding are
+//! read. This module only holds the parsing and signature primitives; the
+//! verification policy (keys, freshness, verdicts) lives in `verifier.rs`.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;

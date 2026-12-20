@@ -2,10 +2,13 @@
 //!
 //! Full certificate / key chain verification hangs off this seam: an operator
 //! pins the Apple root CA certificate(s) and the Google Play Integrity public
-//! keys, and passes them to the verifiers. The MVP parses the leaf certificate
-//! and verifies signatures against pinned keys; the recursive chain signature
-//! walk up to the root is a documented follow-up (the anchor is still the place
-//! where trust is pinned).
+//! keys (ES256 and RS256), and passes them to the verifiers. The App Attest
+//! chain is walked up to a pinned root (ECDSA and RSA-SHA256 signatures).
+//!
+//! These are the **static/offline** anchors. For Google's rotating Play
+//! Integrity keys, supply a [`crate::JwksProvider`] as well (via
+//! [`crate::PlayIntegrityVerifier::with_jwks`]): pinned keys remain the offline
+//! fallback while the JWKS snapshot supplies rotated keys.
 
 /// A source of operator-pinned trust anchors.
 pub trait TrustAnchorProvider: Send + Sync {

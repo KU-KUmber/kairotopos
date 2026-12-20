@@ -10,9 +10,11 @@
 //! * **Assertion** (per challenge): a CBOR map `{ signature, authenticatorData }`.
 //!   The ECDSA-P256 `signature` is over `authenticatorData ‖ clientDataHash`.
 //!
-//! **Deferred** (see crate docs): the Apple DeviceCheck receipt exchange. The
-//! X.509 chain (ECDSA + RSA-SHA256 certificate signatures) is verified up to the
-//! pinned Apple root; the receipt is online and operator-owned.
+//! The X.509 chain (ECDSA + RSA-SHA256 certificate signatures) is verified up to
+//! the pinned Apple root. The `attStmt.receipt` bytes are parsed but not checked
+//! here: the online DeviceCheck receipt exchange lives behind
+//! [`crate::devicecheck::DeviceCheckTransport`] and can be required on
+//! registration with [`crate::AppAttestVerifier::with_devicecheck`].
 
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
