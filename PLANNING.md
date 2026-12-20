@@ -5,7 +5,7 @@ Multi-factor Proof of Presence (PoP) SDK: Rust core + Swift/Kotlin bindings (uni
 ## Status
 
 - ✅ **Complete** — all milestones M0–M11 shipped: 25 crates (18 providers +
-  `core`, `geo`, `totp`, `attestation`, `camara`, `verifier`, `ffi`), 694
+  `core`, `geo`, `totp`, `attestation`, `camara`, `verifier`, `ffi`), 762
   passing tests, full Swift/Kotlin bindings (uniffi 0.33, 8 `*Source` bridges).
 
 ## Architecture principle

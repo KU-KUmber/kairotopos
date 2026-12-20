@@ -8,7 +8,7 @@ team roles and handoff protocol live in [`TEAM.md`](./TEAM.md).
 
 > **Status note.** The workspace contains **25 crates** — 18 providers
 > (`provider-*`), plus `core`, `geo`, `totp`, `attestation`, `camara`,
-> `verifier` and `ffi` — with 694 passing tests. `provider-gnss` remains the
+> `verifier` and `ffi` — with 762 passing tests. `provider-gnss` remains the
 > reference implementation of the injectable-`*Source` pattern described below.
 > Server-side evidence re-verification and the stateful `ServerVerifier` are
 > documented in [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md).
