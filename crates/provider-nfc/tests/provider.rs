@@ -5,13 +5,13 @@ use kairotopos_core::provider::{AvailabilityReport, PermissionReport, PresencePr
 use kairotopos_core::types::{EvidenceKind, PresenceChallenge, PresenceEvidence};
 use kairotopos_core::{Error, Result};
 use kairotopos_provider_nfc::{
-    sun_response, NfcPresenceProvider, NfcProviderConfig, NfcSource, NfcTag,
+    challenge_hmac_response, NfcPresenceProvider, NfcProviderConfig, NfcSource, NfcTag,
 };
 
 const NOW_MS: u64 = 1_000_000;
 const UID: [u8; 7] = [0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6];
 const OTHER_UID: [u8; 7] = [0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-const SUN_KEY: &[u8] = b"test-sun-key-0123456789abcdef";
+const HMAC_KEY: &[u8] = b"test-hmac-key-0123456789abcdef";
 
 fn uid() -> Vec<u8> {
     UID.to_vec()
@@ -29,7 +29,7 @@ fn tag_with(uid: &[u8], nonce: &str, counter: u32) -> NfcTag {
     NfcTag {
         uid: uid.to_vec(),
         ndef_payload: ndef_containing(nonce),
-        sun_message: None,
+        hmac_message: None,
         read_counter: Some(counter),
         read_at_ms: NOW_MS,
     }
@@ -86,8 +86,8 @@ fn assert_rejected(evidence: &PresenceEvidence, reason: &str, replay: bool) {
 /// Configurable mock of the native NFC stack.
 struct MockNfcSource {
     tag: Mutex<Option<NfcTag>>,
-    sun_reply: Mutex<Option<Vec<u8>>>,
-    sun_calls: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+    hmac_reply: Mutex<Option<Vec<u8>>>,
+    hmac_calls: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
     availability: Mutex<AvailabilityReport>,
     permissions: Mutex<PermissionReport>,
 }
@@ -96,8 +96,8 @@ impl MockNfcSource {
     fn new(tag: NfcTag) -> Self {
         Self {
             tag: Mutex::new(Some(tag)),
-            sun_reply: Mutex::new(None),
-            sun_calls: Mutex::new(Vec::new()),
+            hmac_reply: Mutex::new(None),
+            hmac_calls: Mutex::new(Vec::new()),
             availability: Mutex::new(AvailabilityReport::available()),
             permissions: Mutex::new(PermissionReport::granted()),
         }
@@ -111,8 +111,8 @@ impl MockNfcSource {
         *self.tag.lock().unwrap() = None;
     }
 
-    fn set_sun_reply(&self, reply: Vec<u8>) {
-        *self.sun_reply.lock().unwrap() = Some(reply);
+    fn set_hmac_reply(&self, reply: Vec<u8>) {
+        *self.hmac_reply.lock().unwrap() = Some(reply);
     }
 
     fn set_availability(&self, report: AvailabilityReport) {
@@ -123,8 +123,8 @@ impl MockNfcSource {
         *self.permissions.lock().unwrap() = report;
     }
 
-    fn sun_calls(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
-        self.sun_calls.lock().unwrap().clone()
+    fn hmac_calls(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.hmac_calls.lock().unwrap().clone()
     }
 }
 
@@ -145,13 +145,13 @@ impl NfcSource for MockNfcSource {
             .ok_or_else(|| Error::Provider("nfc".to_string(), "no tag presented".to_string()))
     }
 
-    fn read_sun(&self, uid: Vec<u8>, challenge: Vec<u8>) -> Result<Vec<u8>> {
-        self.sun_calls.lock().unwrap().push((uid, challenge));
-        self.sun_reply
+    fn read_challenge_hmac(&self, uid: Vec<u8>, challenge: Vec<u8>) -> Result<Vec<u8>> {
+        self.hmac_calls.lock().unwrap().push((uid, challenge));
+        self.hmac_reply
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| Error::Provider("nfc".to_string(), "sun read failed".to_string()))
+            .ok_or_else(|| Error::Provider("nfc".to_string(), "hmac read failed".to_string()))
     }
 }
 
@@ -197,13 +197,13 @@ fn accepts_trusted_uid_with_matching_ndef_nonce() {
     assert_eq!(raw_bool(&evidence, "ndef_payload_present"), Some(true));
     assert_eq!(raw_bool(&evidence, "ndef_nonce_required"), Some(true));
     assert_eq!(raw_bool(&evidence, "ndef_nonce_matched"), Some(true));
-    assert_eq!(raw_bool(&evidence, "sun_message_present"), Some(false));
-    assert_eq!(raw_bool(&evidence, "sun_keyed_check"), Some(false));
-    assert_eq!(raw_bool(&evidence, "sun_verified"), None);
+    assert_eq!(raw_bool(&evidence, "hmac_message_present"), Some(false));
+    assert_eq!(raw_bool(&evidence, "hmac_keyed_check"), Some(false));
+    assert_eq!(raw_bool(&evidence, "hmac_verified"), None);
     assert_eq!(raw_str(&evidence, "rejection_reason"), None);
 
     assert_eq!(provider.last_accepted_counter(&uid()), Some(1));
-    assert!(source.sun_calls().is_empty());
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn rejects_wrong_ndef_nonce() {
     assert_rejected(&evidence, "ndef_nonce_mismatch", true);
     assert_eq!(raw_bool(&evidence, "ndef_payload_present"), Some(true));
     assert_eq!(provider.last_accepted_counter(&uid()), None);
-    assert!(source.sun_calls().is_empty());
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn rejects_untrusted_uid() {
     assert_rejected(&evidence, "untrusted_uid", false);
     assert_eq!(raw_str(&evidence, "uid_hex"), Some("04112233445566"));
     assert_eq!(provider.last_accepted_counter(&OTHER_UID), None);
-    assert!(source.sun_calls().is_empty());
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn rejects_replayed_read_counter() {
     assert_rejected(&evidence, "read_counter_replayed", true);
     assert_eq!(raw_u64(&evidence, "read_counter"), Some(1));
     assert_eq!(provider.last_accepted_counter(&uid()), Some(1));
-    assert!(source.sun_calls().is_empty());
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
@@ -579,114 +579,121 @@ fn seeded_watermark_rejects_replay_across_provider_instances() {
 }
 
 // ---------------------------------------------------------------------------
-// Optional keyed SUN check (provider-level HMAC-SHA256, not NTAG AES-CMAC)
+// Optional keyed custom-HMAC check (provider-level HMAC-SHA256, not NTAG AES-CMAC SDM)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn accepts_valid_keyed_sun_response() {
+fn accepts_valid_keyed_challenge_hmac_response() {
     let challenge = challenge();
     let (source, provider) = tagged_provider(&challenge.nonce);
-    source.set_sun_reply(sun_response(SUN_KEY, &uid(), challenge.nonce.as_bytes()));
-    let provider = provider.with_sun_key(SUN_KEY.to_vec());
+    source.set_hmac_reply(challenge_hmac_response(
+        HMAC_KEY,
+        &uid(),
+        challenge.nonce.as_bytes(),
+    ));
+    let provider = provider.with_hmac_key(HMAC_KEY.to_vec());
 
     let evidence = provider.verify(&challenge).unwrap();
 
     assert!((evidence.confidence - 0.95).abs() < 1e-12);
-    assert_eq!(raw_bool(&evidence, "sun_keyed_check"), Some(true));
-    assert_eq!(raw_bool(&evidence, "sun_verified"), Some(true));
-    let calls = source.sun_calls();
+    assert_eq!(raw_bool(&evidence, "hmac_keyed_check"), Some(true));
+    assert_eq!(raw_bool(&evidence, "hmac_verified"), Some(true));
+    let calls = source.hmac_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, uid());
     assert_eq!(calls[0].1, challenge.nonce.as_bytes().to_vec());
 }
 
 #[test]
-fn rejects_keyed_sun_response_bound_to_wrong_uid_or_key() {
+fn rejects_keyed_challenge_hmac_response_bound_to_wrong_uid_or_key() {
     let challenge = challenge();
     let wrong_responses = [
         // Correct UID and nonce, but produced under a different key.
-        sun_response(b"another-sun-key", &uid(), challenge.nonce.as_bytes()),
+        challenge_hmac_response(b"another-hmac-key", &uid(), challenge.nonce.as_bytes()),
         // Correct key, but bound to the wrong UID.
-        sun_response(SUN_KEY, &OTHER_UID, challenge.nonce.as_bytes()),
+        challenge_hmac_response(HMAC_KEY, &OTHER_UID, challenge.nonce.as_bytes()),
         // Correct key, but bound to a different challenge nonce.
-        sun_response(SUN_KEY, &uid(), b"a-different-challenge-nonce"),
+        challenge_hmac_response(HMAC_KEY, &uid(), b"a-different-challenge-nonce"),
         // Empty / truncated response.
         Vec::new(),
     ];
 
     for (index, response) in wrong_responses.into_iter().enumerate() {
         let source = Arc::new(MockNfcSource::new(tag(&challenge.nonce)));
-        source.set_sun_reply(response);
-        let provider = default_provider(&source).with_sun_key(SUN_KEY.to_vec());
+        source.set_hmac_reply(response);
+        let provider = default_provider(&source).with_hmac_key(HMAC_KEY.to_vec());
         let evidence = provider.verify(&challenge).unwrap();
-        assert_rejected(&evidence, "sun_mismatch", true);
+        assert_rejected(&evidence, "hmac_mismatch", true);
         assert_eq!(
             provider.last_accepted_counter(&uid()),
             None,
-            "case {index}: failed SUN check must not advance the counter"
+            "case {index}: failed HMAC check must not advance the counter"
         );
-        assert_eq!(source.sun_calls().len(), 1, "case {index}");
+        assert_eq!(source.hmac_calls().len(), 1, "case {index}");
     }
 }
 
 #[test]
-fn unkeyed_sun_message_is_informational_only() {
+fn unkeyed_hmac_message_is_informational_only() {
     let challenge = challenge();
     let mut t = tag(&challenge.nonce);
-    t.sun_message = Some(b"unverified sun material".to_vec());
+    t.hmac_message = Some(b"unverified hmac material".to_vec());
     let source = Arc::new(MockNfcSource::new(t));
     let provider = default_provider(&source);
 
     let evidence = provider.verify(&challenge).unwrap();
 
-    // Without a key the SUN field is never read or cryptographically trusted;
+    // Without a key the HMAC field is never read or cryptographically trusted;
     // the tap is accepted on UID + nonce + counter alone. Confidence comes from
-    // those checks, not from the unverified SUN bytes.
+    // those checks, not from the unverified HMAC bytes.
     assert!(evidence.confidence > 0.0);
-    assert_eq!(raw_bool(&evidence, "sun_message_present"), Some(true));
-    assert_eq!(raw_bool(&evidence, "sun_keyed_check"), Some(false));
-    assert_eq!(raw_bool(&evidence, "sun_verified"), None);
-    assert!(source.sun_calls().is_empty());
+    assert_eq!(raw_bool(&evidence, "hmac_message_present"), Some(true));
+    assert_eq!(raw_bool(&evidence, "hmac_keyed_check"), Some(false));
+    assert_eq!(raw_bool(&evidence, "hmac_verified"), None);
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
-fn empty_sun_key_disables_keyed_check() {
+fn empty_hmac_key_disables_keyed_check() {
     let challenge = challenge();
     let (source, provider) = tagged_provider(&challenge.nonce);
-    let provider = provider.with_sun_key(Vec::new());
+    let provider = provider.with_hmac_key(Vec::new());
 
     let evidence = provider.verify(&challenge).unwrap();
 
     assert!(evidence.confidence > 0.0);
-    assert_eq!(raw_bool(&evidence, "sun_keyed_check"), Some(false));
-    assert!(source.sun_calls().is_empty());
+    assert_eq!(raw_bool(&evidence, "hmac_keyed_check"), Some(false));
+    assert!(source.hmac_calls().is_empty());
 }
 
 #[test]
-fn sun_response_binds_uid_key_and_challenge() {
+fn challenge_hmac_response_binds_uid_key_and_challenge() {
     let challenge = challenge();
-    let valid = sun_response(SUN_KEY, &uid(), challenge.nonce.as_bytes());
+    let valid = challenge_hmac_response(HMAC_KEY, &uid(), challenge.nonce.as_bytes());
 
     assert_eq!(valid.len(), 32);
     assert_eq!(
         valid,
-        sun_response(SUN_KEY, &uid(), challenge.nonce.as_bytes())
+        challenge_hmac_response(HMAC_KEY, &uid(), challenge.nonce.as_bytes())
     );
     assert_ne!(
         valid,
-        sun_response(b"another-sun-key", &uid(), challenge.nonce.as_bytes())
+        challenge_hmac_response(b"another-hmac-key", &uid(), challenge.nonce.as_bytes())
     );
     assert_ne!(
         valid,
-        sun_response(SUN_KEY, &OTHER_UID, challenge.nonce.as_bytes())
+        challenge_hmac_response(HMAC_KEY, &OTHER_UID, challenge.nonce.as_bytes())
     );
     assert_ne!(
         valid,
-        sun_response(SUN_KEY, &uid(), b"a-different-challenge-nonce")
+        challenge_hmac_response(HMAC_KEY, &uid(), b"a-different-challenge-nonce")
     );
     // Different key lengths are fine, but an empty key is not used by the
     // provider; the helper still computes a deterministic HMAC for any key.
-    assert_ne!(sun_response(&[], &uid(), challenge.nonce.as_bytes()), valid);
+    assert_ne!(
+        challenge_hmac_response(&[], &uid(), challenge.nonce.as_bytes()),
+        valid
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -705,16 +712,16 @@ fn read_tag_error_propagates() {
 }
 
 #[test]
-fn read_sun_error_propagates_when_keyed_check_enabled() {
+fn read_challenge_hmac_error_propagates_when_keyed_check_enabled() {
     let challenge = challenge();
     let (source, provider) = tagged_provider(&challenge.nonce);
-    // No SUN reply configured: the source fails operationally.
-    let provider = provider.with_sun_key(SUN_KEY.to_vec());
+    // No HMAC reply configured: the source fails operationally.
+    let provider = provider.with_hmac_key(HMAC_KEY.to_vec());
 
     let error = provider.verify(&challenge).unwrap_err();
 
     assert!(matches!(error, Error::Provider(id, _) if id == "nfc"));
-    let calls = source.sun_calls();
+    let calls = source.hmac_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, uid());
     assert_eq!(calls[0].1, challenge.nonce.as_bytes().to_vec());

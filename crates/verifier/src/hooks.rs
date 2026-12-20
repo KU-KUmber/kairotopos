@@ -40,7 +40,13 @@ impl EvidenceVerifier for TeeAttestEvidenceVerifier {
     }
 }
 
-/// Stub: NTAG 424 DNA AES-CMAC SDM verification is P0-6.
+/// Stub: NTAG 424 DNA SDM (AES-CMAC) re-verification.
+///
+/// The real verifier is [`kairotopos_provider_nfc::SdmVerifier`], which the
+/// application injects into the server's hook map (it implements
+/// [`EvidenceVerifier`] directly, mirroring `ZkLocationVerifier`). This stub
+/// stays here as a fail-closed placeholder for deployments that have not wired
+/// a real SDM verifier; it returns [`EvidenceVerdict::Fail`] for every read.
 #[derive(Debug, Default)]
 pub struct NfcSdmEvidenceVerifier;
 
@@ -55,7 +61,8 @@ impl EvidenceVerifier for NfcSdmEvidenceVerifier {
         _challenge: &PresenceChallenge,
     ) -> EvidenceVerdict {
         EvidenceVerdict::Fail(
-            "unverifiable: NTAG 424 DNA SDM verification is not yet implemented".to_string(),
+            "unverifiable: NTAG 424 DNA SDM verification is not wired (inject SdmVerifier)"
+                .to_string(),
         )
     }
 }

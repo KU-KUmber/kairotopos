@@ -26,10 +26,10 @@
 //!    tag's NDEF payload (or supplies a provisioned payload that echoes it).
 //!    The nonce must be at least 12 bytes, matching `validate_challenge`, so
 //!    that a short nonce cannot match a payload by accident.
-//! 6. Optional keyed SUN check: when a SUN key is configured with
-//!    [`NfcPresenceProvider::with_sun_key`], a challenge-bound SUN message is
-//!    read through [`NfcSource::read_sun`] and must equal
-//!    [`sun_response`]`(key, uid, challenge.nonce.as_bytes())`.
+//! 6. Optional keyed custom-HMAC check: when an HMAC key is configured with
+//!    [`NfcPresenceProvider::with_hmac_key`], a challenge-bound HMAC response is
+//!    read through [`NfcSource::read_challenge_hmac`] and must equal
+//!    [`challenge_hmac_response`]`(key, uid, challenge.nonce.as_bytes())`.
 //! 7. Confidence: `base_confidence` for a tag that passed every check.
 //!
 //! Every rejection returns `Ok(PresenceEvidence { confidence: 0.0, .. })` with
@@ -49,12 +49,14 @@
 //! the short `max_read_age_ms` window limit that window further.
 //!
 //! A UID and an NDEF payload can be cloned onto a blank tag or emulated, and a
-//! cloned tag can report arbitrary counters and a fresh NDEF nonce. Full
-//! NTAG 424 DNA **AES-CMAC** SUN verification (the NXP `PICCData` / `CMAC`
-//! construction) is the follow-up that closes that gap. The keyed check here
-//! is a deliberately simple provider-level `HMAC-SHA256` response bound to the
-//! UID and challenge nonce; it is **not** wire-compatible with NTAG 424 DNA
-//! SUN messages.
+//! cloned tag can report arbitrary counters and a fresh NDEF nonce. NTAG 424
+//! DNA **AES-CMAC** SDM verification (the NXP `PICCData` / `CMAC` construction)
+//! lives in [`crate::sdm`] — the server-side [`SdmVerifier`]. The keyed check
+//! here is a deliberately simple provider-level `HMAC-SHA256` response bound to
+//! the UID and challenge nonce; it is **not** wire-compatible with NTAG 424 DNA
+//! SDM messages. SDM authenticates the tag and binds a tap to the tag read
+//! counter — it is tag authentication + tap freshness, **not** reader-proximity
+//! proof.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -70,6 +72,10 @@ use kairotopos_core::types::{
 };
 use kairotopos_core::Result;
 use serde_json::Value;
+
+pub mod sdm;
+
+pub use sdm::{picc_data, sdm_mac, SdmVerifier, SDM_MAC_LEN};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -95,8 +101,8 @@ const MIN_NDEF_NONCE_BYTES: usize = 12;
 /// just after `now_ms` was sampled, or a small source clock skew, is tolerated.
 const MAX_FUTURE_READ_SKEW_MS: u64 = ALLOWED_CLOCK_SKEW_MS;
 
-/// Domain-separation prefix for the provider-level keyed SUN response.
-const SUN_HMAC_DOMAIN: &[u8] = b"kairotopos.nfc.sun/v1";
+/// Domain-separation prefix for the provider-level keyed custom-HMAC response.
+const HMAC_DOMAIN: &[u8] = b"kairotopos.nfc.hmac/v1";
 
 /// `raw` map key naming the rejection reason on a fail-closed result.
 const RAW_REJECTION_REASON: &str = "rejection_reason";
@@ -110,10 +116,11 @@ pub struct NfcTag {
     /// Raw NDEF payload bytes read from the tag. The provider does not parse
     /// NDEF records; it searches these bytes for the challenge nonce.
     pub ndef_payload: Option<Vec<u8>>,
-    /// Optional SUN message captured during the read, when the native layer
-    /// obtained one. Informational only: it is never trusted on its own. The
-    /// keyed SUN check uses a fresh [`NfcSource::read_sun`] response instead.
-    pub sun_message: Option<Vec<u8>>,
+    /// Optional custom-HMAC message captured during the read, when the native
+    /// layer obtained one. Informational only: it is never trusted on its own.
+    /// The keyed custom-HMAC check uses a fresh
+    /// [`NfcSource::read_challenge_hmac`] response instead.
+    pub hmac_message: Option<Vec<u8>>,
     /// NTAG 424 DNA read counter (incremented on each read). Required: a tag
     /// read without a counter fails closed as a replay risk.
     pub read_counter: Option<u32>,
@@ -125,17 +132,17 @@ pub struct NfcTag {
 pub trait NfcSource: Send + Sync {
     fn check_availability(&self) -> AvailabilityReport;
     fn request_permissions(&self) -> PermissionReport;
-    /// Read the presented tag: UID, NDEF payload, optional SUN message, and
-    /// read counter. `Err` is an operational failure (no tag presented, I/O
+    /// Read the presented tag: UID, NDEF payload, optional custom-HMAC message,
+    /// and read counter. `Err` is an operational failure (no tag presented, I/O
     /// error), not a verification rejection.
     fn read_tag(&self) -> Result<NfcTag>;
-    /// Request a fresh SUN response for `uid` bound to `challenge` (the
+    /// Request a fresh custom-HMAC response for `uid` bound to `challenge` (the
     /// challenge nonce bytes).
     ///
-    /// Called only when a SUN key is configured on the provider. The returned
-    /// message must equal [`sun_response`]`(key, uid, challenge)` for that
+    /// Called only when an HMAC key is configured on the provider. The returned
+    /// message must equal [`challenge_hmac_response`]`(key, uid, challenge)` for that
     /// key. `Err` is an operational failure that is propagated to the caller.
-    fn read_sun(&self, uid: Vec<u8>, challenge: Vec<u8>) -> Result<Vec<u8>>;
+    fn read_challenge_hmac(&self, uid: Vec<u8>, challenge: Vec<u8>) -> Result<Vec<u8>>;
 }
 
 /// Tunable thresholds and trust anchors for the NFC provider.
@@ -223,9 +230,9 @@ impl NfcProviderConfig {
 pub struct NfcPresenceProvider {
     source: Arc<dyn NfcSource>,
     config: NfcProviderConfig,
-    /// Optional shared secret enabling the provider-level keyed SUN check.
-    /// `None` (the default) skips SUN verification.
-    sun_key: Option<Vec<u8>>,
+    /// Optional shared secret enabling the provider-level keyed custom-HMAC
+    /// check. `None` (the default) skips the HMAC verification.
+    hmac_key: Option<Vec<u8>>,
     /// Per-UID highest read counter accepted so far (anti-replay high-water
     /// mark). Interior mutability keeps `verify(&self)` synchronous.
     last_accepted_counters: Mutex<HashMap<Vec<u8>, u32>>,
@@ -237,7 +244,7 @@ impl NfcPresenceProvider {
         Self {
             source,
             config: NfcProviderConfig::default(),
-            sun_key: None,
+            hmac_key: None,
             last_accepted_counters: Mutex::new(HashMap::new()),
             now_ms: None,
         }
@@ -251,21 +258,21 @@ impl NfcPresenceProvider {
         self
     }
 
-    /// Enable the optional keyed SUN check with a shared secret.
+    /// Enable the optional keyed custom-HMAC check with a shared secret.
     ///
     /// When a non-empty key is configured, `verify` calls
-    /// [`NfcSource::read_sun`] and requires the returned message to equal
-    /// [`sun_response`]`(key, uid, challenge.nonce.as_bytes())`. An empty key
-    /// leaves the SUN check disabled (the default). Use a high-entropy random
-    /// key shared only with the native SUN reader.
+    /// [`NfcSource::read_challenge_hmac`] and requires the returned message to equal
+    /// [`challenge_hmac_response`]`(key, uid, challenge.nonce.as_bytes())`. An empty key
+    /// leaves the HMAC check disabled (the default). Use a high-entropy random
+    /// key shared only with the native reader.
     ///
     /// This is Kairotopos's own symmetric `HMAC-SHA256` binding, not the
-    /// NTAG 424 DNA AES-CMAC SUN format; see the crate docs.
-    pub fn with_sun_key(mut self, sun_key: Vec<u8>) -> Self {
-        self.sun_key = if sun_key.is_empty() {
+    /// NTAG 424 DNA AES-CMAC SDM format; see [`crate::sdm`] and the crate docs.
+    pub fn with_hmac_key(mut self, hmac_key: Vec<u8>) -> Self {
+        self.hmac_key = if hmac_key.is_empty() {
             None
         } else {
-            Some(sun_key)
+            Some(hmac_key)
         };
         self
     }
@@ -394,8 +401,8 @@ impl NfcPresenceProvider {
     /// Apply every anti-spoof check in a fixed order and compute confidence.
     ///
     /// Order: structural sanity → trust anchor → freshness → counter presence
-    /// and high-water preview → NDEF nonce binding → optional keyed SUN check →
-    /// counter commit → confidence.
+    /// and high-water preview → NDEF nonce binding → optional keyed custom-HMAC
+    /// check → counter commit → confidence.
     fn evaluate(
         &self,
         challenge: &PresenceChallenge,
@@ -456,17 +463,17 @@ impl NfcPresenceProvider {
             }
         }
 
-        // 6. Optional keyed SUN check. `read_sun` is challenged with the nonce
-        //    bytes and the response must be the keyed HMAC-SHA256 binding of
-        //    (UID, nonce). `NfcTag::sun_message` is informational only.
-        let sun_keyed_check = self.sun_key.is_some();
-        if let Some(sun_key) = &self.sun_key {
-            let sun_message = self
+        // 6. Optional keyed custom-HMAC check. `read_challenge_hmac` is challenged
+        //    with the nonce bytes and the response must be the keyed HMAC-SHA256
+        //    binding of (UID, nonce). `NfcTag::hmac_message` is informational only.
+        let hmac_keyed_check = self.hmac_key.is_some();
+        if let Some(hmac_key) = &self.hmac_key {
+            let hmac_message = self
                 .source
-                .read_sun(tag.uid.clone(), nonce_bytes.to_vec())?;
-            let expected = sun_response(sun_key, &tag.uid, nonce_bytes);
-            if !constant_time_eq(&sun_message, &expected) {
-                return Ok(self.reject(challenge, now_ms, tag, "sun_mismatch", true));
+                .read_challenge_hmac(tag.uid.clone(), nonce_bytes.to_vec())?;
+            let expected = challenge_hmac_response(hmac_key, &tag.uid, nonce_bytes);
+            if !constant_time_eq(&hmac_message, &expected) {
+                return Ok(self.reject(challenge, now_ms, tag, "hmac_mismatch", true));
             }
         }
 
@@ -489,9 +496,12 @@ impl NfcPresenceProvider {
         if self.config.require_ndef_nonce {
             raw.insert("ndef_nonce_matched".to_string(), Value::Bool(true));
         }
-        raw.insert("sun_keyed_check".to_string(), Value::Bool(sun_keyed_check));
-        if sun_keyed_check {
-            raw.insert("sun_verified".to_string(), Value::Bool(true));
+        raw.insert(
+            "hmac_keyed_check".to_string(),
+            Value::Bool(hmac_keyed_check),
+        );
+        if hmac_keyed_check {
+            raw.insert("hmac_verified".to_string(), Value::Bool(true));
         }
         Ok(self.evidence(challenge, now_ms, confidence, Some(raw), None))
     }
@@ -517,23 +527,24 @@ impl PresenceProvider for NfcPresenceProvider {
     }
 }
 
-/// Compute the expected keyed SUN response for `(uid, challenge)`.
+/// Compute the expected keyed custom-HMAC response for `(uid, challenge)`.
 ///
 /// The construction is
-/// `HMAC-SHA256(sun_key, DOMAIN || len(uid) || uid || len(challenge) || challenge)`,
-/// where `DOMAIN` is `b"kairotopos.nfc.sun/v1"` and both lengths are encoded
+/// `HMAC-SHA256(hmac_key, DOMAIN || len(uid) || uid || len(challenge) || challenge)`,
+/// where `DOMAIN` is `b"kairotopos.nfc.hmac/v1"` and both lengths are encoded
 /// as big-endian `u64` values. Native implementations and tests can use this
-/// helper to build the message that [`NfcSource::read_sun`] must return when a
-/// SUN key is configured on the provider.
+/// helper to build the message that [`NfcSource::read_challenge_hmac`] must return when
+/// an HMAC key is configured on the provider.
 ///
 /// This is a simplified provider-level keyed check, **not** NTAG 424 DNA's
-/// AES-CMAC SUN format; full NTAG 424 DNA AES-CMAC verification is a follow-up.
-pub fn sun_response(sun_key: &[u8], uid: &[u8], challenge: &[u8]) -> Vec<u8> {
-    let Ok(mut mac) = HmacSha256::new_from_slice(sun_key) else {
+/// AES-CMAC SDM format; real SDM verification lives in [`crate::sdm`]
+/// ([`SdmVerifier`]).
+pub fn challenge_hmac_response(hmac_key: &[u8], uid: &[u8], challenge: &[u8]) -> Vec<u8> {
+    let Ok(mut mac) = HmacSha256::new_from_slice(hmac_key) else {
         // HMAC-SHA256 accepts keys of any length, so this branch is unreachable.
         return Vec::new();
     };
-    mac.update(SUN_HMAC_DOMAIN);
+    mac.update(HMAC_DOMAIN);
     mac.update(&(uid.len() as u64).to_be_bytes());
     mac.update(uid);
     mac.update(&(challenge.len() as u64).to_be_bytes());
@@ -541,8 +552,8 @@ pub fn sun_response(sun_key: &[u8], uid: &[u8], challenge: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-/// Constant-time byte-slice equality, used to compare a SUN response against
-/// its expected HMAC without leaking timing information.
+/// Constant-time byte-slice equality, used to compare a custom-HMAC response
+/// against its expected HMAC without leaking timing information.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -593,8 +604,8 @@ fn tag_snapshot(tag: &NfcTag, now_ms: u64) -> BTreeMap<String, Value> {
         Value::Bool(tag.ndef_payload.is_some()),
     );
     raw.insert(
-        "sun_message_present".to_string(),
-        Value::Bool(tag.sun_message.is_some()),
+        "hmac_message_present".to_string(),
+        Value::Bool(tag.hmac_message.is_some()),
     );
     raw
 }
