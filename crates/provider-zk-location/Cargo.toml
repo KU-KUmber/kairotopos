@@ -1,0 +1,27 @@
+[package]
+name = "kairotopos-provider-zk-location"
+description = "Zero-knowledge geofence membership provider (privacy-preserving location proof)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kairotopos-core.workspace = true
+base64.workspace = true
+rand.workspace = true
+rand_chacha = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ark-bls12-381 = "0.6"
+ark-ff = "0.6"
+ark-groth16 = "0.6"
+ark-relations = "0.6"
+ark-serialize = "0.6"
+ark-snark = "0.6"
+
+[dev-dependencies]
+kairotopos-geo.workspace = true
