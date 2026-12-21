@@ -170,34 +170,33 @@ use kairotopos_core::policy::{Policy, Rule};
 use kairotopos_core::provider::{PresenceProvider, ProviderRegistry};
 use kairotopos_core::verifier::PresenceVerifier;
 use kairotopos_provider_qr_dynamic::QrPresenceProvider;
-use kairotopos_totp::base32_decode;
 
 // 1. Shared TOTP secret (base32), per checkpoint.
-let secret = base32_decode("JBSWY3DPEHPK3PXP")?;
+let secret = kairotopos_totp::base32_decode("JBSWY3DPEHPK3PXP")?;
 
-// 2. Register providers and build the verifier.
+// 2. The backend issues a challenge; the checkpoint renders it as a dynamic QR.
+let challenge = ChallengeBuilder::new().ttl_ms(60_000).build()?;
+let qr = QrPresenceProvider::new(secret.clone());
+let scanned = qr.create_challenge_payload(&challenge)?; // encode into a QR
+
+// 3. The prover scans the QR. The scanned payload travels as evidence
+//    (`with_scanned_payload`), so the challenge itself is never modified —
+//    which is what the server-authoritative flow requires.
 let mut registry = ProviderRegistry::new();
-registry.register(QrPresenceProvider::new(secret));
+registry.register(QrPresenceProvider::new(secret).with_scanned_payload(scanned));
 let verifier = PresenceVerifier::new(registry);
 
-// 3. Backend issues a challenge; the checkpoint displays the QR.
-let challenge = ChallengeBuilder::new().ttl_ms(60_000).build()?;
-let qr = QrPresenceProvider::new(secret);
-let qr_payload = qr.create_challenge_payload(&challenge)?; // encode into a QR
-
-// 4. The prover scans the QR; feed the payload back through metadata.
-//    (In a real app `scanned` comes from the camera.)
-let scanned = attach_qr_payload(challenge, &qr_payload);
-
-// 5. Verify against the policy.
+// 4. Evaluate the policy.
 let policy = Policy {
     id: "qr-only".into(),
     rule: Rule::provider("qr-dynamic"),
     threshold: None,
     fallbacks: vec![],
     min_contributors: None,
+    privacy_profile: None,
+    require_distance_bounded: false,
 };
-let payload = verifier.verify(&policy, &scanned, now_ms(), None)?;
+let payload = verifier.verify(&policy, &challenge, now_ms(), None)?;
 assert_eq!(payload.result.decision, PresenceDecision::Accepted);
 ```
 
@@ -220,23 +219,60 @@ let policy = Policy {
     // If GNSS is disabled by the OS, fall back to Wi-Fi.
     fallbacks: vec!["wifi".to_string()],
     min_contributors: None,
+    privacy_profile: None,
+    require_distance_bounded: false,
 };
 ```
 
-### Example: server-side verification
+### Example: server-side verification (authoritative)
 
 ```rust
+use std::sync::Arc;
+
+use kairotopos_core::policy::policy_hash;
 use kairotopos_core::signer::Ed25519Signer;
-use kairotopos_verifier::PresencePayloadVerifier;
+use kairotopos_verifier::{
+    ChallengeIssuer, InMemoryChallengeStore, PolicyRegistry, ServerVerifier, SingleKeyRegistry,
+    VerifyContext,
+};
 
-// Client: sign the payload before sending.
+// Server setup: the policy allow-list, the single-use challenge store and the
+// subject → public-key registry all live on the server.
 let signer = Ed25519Signer::generate(None);
-let signed = signer.sign_payload(&payload)?;
+let mut policies = PolicyRegistry::new();
+policies.register(policy.clone());
+let policy_hash = policy_hash(&policy)?;
+let store = Arc::new(InMemoryChallengeStore::new());
+let issuer = ChallengeIssuer::new(store.clone());
+let keys = Arc::new(SingleKeyRegistry::new("alice", signer.public_key_bytes()));
+let server = ServerVerifier::new(store, keys, policies);
 
-// Server: verify integrity and freshness against the public key.
-let verifier = PresencePayloadVerifier::new(&signer.public_key_bytes())?;
-assert!(verifier.verify(&signed)?.valid);
+// Server issues a single-use challenge bound to subject/action/policy/audience.
+let challenge = issuer.issue(
+    "alice", "enter", &policy.id, policy_hash, "kiosk-7", None, Some(60_000),
+)?;
+
+// Client: run the providers and sign the resulting payload.
+let payload = client_verifier.verify(&policy, &challenge, now_ms(), None)?;
+let envelope = signer.sign_payload(&payload)?;
+
+// Server: authoritative verification — signature, stored challenge, single-use
+// nonce consume, audience/subject/action/policy binding, evidence hooks and
+// server-side policy re-evaluation.
+let ctx = VerifyContext {
+    expected_audience: "kiosk-7".into(),
+    subject: "alice".into(),
+    action: "enter".into(),
+};
+let result = server.verify(&envelope, &ctx)?;
+assert!(result.valid);
 ```
+
+> The older `PresencePayloadVerifier` only checks signature, schema and expiry —
+> it is **not** authoritative (no stored-challenge binding, no single-use nonce,
+> no evidence re-verification). Prefer `ServerVerifier`; see
+> [`docs/SERVER-VERIFICATION.md`](./docs/SERVER-VERIFICATION.md) and the runnable
+> [`examples/quickstart`](./examples/quickstart).
 
 ## Core concepts
 
