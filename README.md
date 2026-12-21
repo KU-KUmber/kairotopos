@@ -362,6 +362,8 @@ Legend: ✅ implemented. Every provider in the roadmap is implemented.
 - [`docs/BINDINGS.md`](./docs/BINDINGS.md) — generated Swift/Kotlin bindings.
 - [`docs/ZK-LOCATION.md`](./docs/ZK-LOCATION.md) — zk-location provider design & implementation.
 - [`docs/RESEARCH.md`](./docs/RESEARCH.md) — technology landscape & action list.
+- [`docs/ROADMAP-NEXT.md`](./docs/ROADMAP-NEXT.md) — next-iteration roadmap: workstreams W0–W13, waves, priorities, owner-question matrix.
+- [`docs/RESEARCH-NEXT.md`](./docs/RESEARCH-NEXT.md) — research addendum: risk scoring, evidence-vector standards, hardware keys, offline, capacity, retry, ranging.
 - [`docs/QUICKSTART.md`](./docs/QUICKSTART.md) — runnable quickstart walkthrough (`examples/quickstart`).
 - [`docs/REPORT.ru.md`](./docs/REPORT.ru.md) — полный обзор-погружение (на русском, с English summary).
 - [`docs/HABR.ru.md`](./docs/HABR.ru.md) — статья-разбор для Хабра (на русском, готова к публикации).

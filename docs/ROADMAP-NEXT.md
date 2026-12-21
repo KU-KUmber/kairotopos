@@ -367,6 +367,7 @@ in `docs/H3-ZK.md` §4.2 fires.
 ## 6. Doc links (current state of truth)
 
 - Roadmap/backlog: [`RESEARCH.md`](./RESEARCH.md) §7 (P0/P1/P2) · [`PLANNING.md`](./PLANNING.md)
+- Next iteration: [`ROADMAP-NEXT.md`](./ROADMAP-NEXT.md) · research addendum [`RESEARCH-NEXT.md`](./RESEARCH-NEXT.md) (risk scoring, standards, HW keys, offline, capacity, retry, ranging)
 - Security model (what we can/can't prove): [`SECURITY-MODEL.md`](./SECURITY-MODEL.md) §5
 - Server: [`SERVER-VERIFICATION.md`](./SERVER-VERIFICATION.md) · [`CAMARA.md`](./CAMARA.md)
 - Attestation: [`ATTESTATION.md`](./ATTESTATION.md) · [`ATTESTATION-BREADTH.md`](./ATTESTATION-BREADTH.md)
