@@ -24,6 +24,8 @@ runnable quickstart and a Russian onboarding report.
 - **Quickstart** — runnable `examples/quickstart` (`cargo run -p kairotopos-examples`)
   + `docs/QUICKSTART.md`; `kairotopos-examples` workspace crate with 4 integration tests.
 - **Onboarding report** — `docs/REPORT.ru.md` (Russian, English summary at the end).
+- **crates.io publication** — all 25 library crates published as `kairotopos-*` `0.1.1`
+  (dependency-ordered, rate-limit-aware `scripts/publish-crates.ps1`, `docs/PUBLISHING.md`).
 
 ### Fixed
 

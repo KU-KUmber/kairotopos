@@ -66,9 +66,10 @@ Pre-flight checklist:
 ## First release (done)
 
 The first crates.io publication is `0.1.1` (the v0.1.0 GitHub release predates
-the metadata/`version` fields needed for `cargo publish`). Because of the
-new-crate burst limit the 25 crates appear over a few hours; the script keeps
-going in the background and logs progress.
+the metadata/`version` fields needed for `cargo publish`). All **25** library
+crates are live on crates.io at `0.1.1`; because of the new-crate burst limit
+the script ran paced over a few hours (resumable, logged to
+`%TEMP%\kairotopos-publish.log`).
 
 ## Later releases
 
